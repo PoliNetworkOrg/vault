@@ -11,12 +11,14 @@ import {
   LogOut,
   type LucideIcon,
   Moon,
+  Settings,
   Star,
   StickyNote,
   Sun,
   Trash2,
   Users,
 } from "lucide-react"
+import { useState } from "react"
 
 import logoUrl from "@/assets/logo.png"
 import { IconButton } from "@/components/ui/button"
@@ -26,6 +28,8 @@ import { getEmail, lock, signOut } from "@/lib/session"
 import { setTheme, useTheme } from "@/lib/theme"
 import type { Vault } from "@/lib/vault/decrypt"
 import { NO_FOLDER, type VaultFilter, typeLabels } from "@/lib/vault/filter"
+
+import { SettingsDialog } from "./settings-dialog"
 
 interface FilterOption {
   value: VaultFilter
@@ -112,10 +116,23 @@ function ThemeButton() {
   )
 }
 
+function SettingsButton() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <IconButton label="Settings" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        <Settings />
+      </IconButton>
+      <SettingsDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  )
+}
+
 function SessionButtons() {
   return (
     <>
       <ThemeButton />
+      <SettingsButton />
       <IconButton label="Lock" onClick={lock}>
         <Lock />
       </IconButton>

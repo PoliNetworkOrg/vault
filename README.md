@@ -25,6 +25,8 @@ same model:
 - Browse and search the vault: logins, cards, identities, secure notes and SSH keys, filtered by type, folder,
   favorites, organization collection or trash.
 - Item details with copy buttons, hidden fields that reveal on request, live TOTP codes and website icons.
+- Copied values are cleared from the clipboard after a delay (1 minute by default, adjustable per browser in
+  Settings) and when the vault locks.
 - Items from organizations, including items with their own cipher key.
 - Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server, sign out. Items marked
   for master password re-prompt ask for the password again.
