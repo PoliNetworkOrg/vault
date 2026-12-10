@@ -68,16 +68,16 @@ export async function updateItem(item: VaultItem, original: ItemDraft, draft: It
 }
 
 /** Moves an item to the trash and returns it as the server now has it. */
-export async function trashItem(item: VaultItem): Promise<Cipher> {
+export async function trashItem(item: Pick<VaultItem, "id">): Promise<Cipher> {
   await authedFetch(`${cipherPath(item.id)}/delete`, { method: "PUT" })
   return authedFetch<Cipher>(cipherPath(item.id))
 }
 
-export function restoreItem(item: VaultItem): Promise<Cipher> {
+export function restoreItem(item: Pick<VaultItem, "id">): Promise<Cipher> {
   return authedFetch<Cipher>(`${cipherPath(item.id)}/restore`, { method: "PUT" })
 }
 
-export async function deleteItemPermanently(item: VaultItem): Promise<void> {
+export async function deleteItemPermanently(item: Pick<VaultItem, "id">): Promise<void> {
   await authedFetch(cipherPath(item.id), { method: "DELETE" })
 }
 
