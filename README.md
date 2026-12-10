@@ -24,19 +24,24 @@ same model:
   email or YubiKey OTP.
 - Browse and search the vault: logins, cards, identities, secure notes and SSH keys, filtered by type, folder,
   favorites, organization collection or trash.
-- Item details with copy buttons, hidden fields that reveal on request, live TOTP codes and website icons.
+- Item details as labelled rows: click a value to copy it (a toast says when the clipboard clears), reveal hidden
+  values on request, show a password in large type, live TOTP codes and website icons.
+- Keyboard first: ↑/↓ and Enter in the list, `/` to search, Esc to go back, ⌘K / Ctrl+K for a command palette over
+  items, filters and actions, and `?` for the list of shortcuts.
 - Copied values are cleared from the clipboard after a delay (1 minute by default, adjustable per browser in
   Settings) and when the vault locks.
+- A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts.
 - Items from organizations, including items with their own cipher key.
-- Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server, sign out. Items marked
-  for master password re-prompt ask for the password again.
+- Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server and come back to the item
+  that was open, sign out. Items marked for master password re-prompt ask for the password again.
 - Create logins, secure notes, cards and identities in the personal vault, optionally in a folder, and edit items of
   every type (SSH keys except their key material): name, notes, favorite, folder, master password re-prompt, custom
   fields, websites (add, remove, reorder), TOTP keys, card and identity fields. Organization items can be edited where
   the organization allows it; read-only items say so.
-- A password generator (12 to 128 characters, chosen character sets, no ambiguous characters on request).
+- A password generator (12 to 128 characters, chosen character sets, no ambiguous characters on request) and a
+  strength meter, both in the browser.
 - Move items to the trash, restore them, and delete them permanently after a confirmation.
-- Light and dark themes.
+- Desktop, tablet and phone layouts; light, dark and system themes; reduced motion honoured.
 
 Items are encrypted in the browser before they are sent. An edit re-encrypts only what changed and keeps everything the
 client doesn't show (passkeys, password history, URI match settings, attachments…), and a stale edit is refused rather
@@ -92,10 +97,12 @@ src/
   lib/api/       Bitwarden client API calls and response types
   lib/session.ts sign-in, tokens, lock and unlock; keys stay in memory
   lib/vault/     decrypting a sync into view models, filters and search; drafts, edit payloads and writes
-  routes/        TanStack Router file routes: /login, /lock, /vault
-  features/      pages: auth (sign-in, unlock) and vault (list, item, item form)
+  routes/        TanStack Router file routes: /login, /lock, /vault, /settings
+  features/      pages: auth (sign-in, unlock), vault (list, item, item form, palette) and settings
   components/ui/ shared primitives
 ```
+
+UI rules, tokens and components are in [docs/design.md](docs/design.md).
 
 ## License
 
