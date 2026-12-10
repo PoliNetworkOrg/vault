@@ -1,8 +1,11 @@
+import { Check, Copy } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 
-import { CopyButton } from "@/components/ui/copy-button"
+import { IconButton } from "@/components/ui/button"
 import { cn } from "@/lib/cn"
 import { type TotpConfig, generateTotp, parseTotp, secondsRemaining } from "@/lib/crypto/totp"
+
+import { useCopied, valueButton } from "./field-row"
 
 function useNow(): number {
   const [now, setNow] = useState(Date.now)
@@ -24,13 +27,15 @@ function useNow(): number {
   return now
 }
 
+/** The ring empties over the period. The tick that starts a new period jumps to full without sweeping back. */
 function Countdown({ remaining, period }: { remaining: number; period: number }) {
   const radius = 8
   const circumference = 2 * Math.PI * radius
+  const rollover = remaining === period
   return (
     <svg
       viewBox="0 0 20 20"
-      className={cn("size-5 -rotate-90", remaining <= 5 ? "text-danger" : "text-accent")}
+      className={cn("size-5 -rotate-90", remaining <= 5 ? "text-warning-solid" : "text-accent")}
       aria-hidden
     >
       <circle cx="10" cy="10" r={radius} fill="none" stroke="var(--pn-line-strong)" strokeWidth="2.5" />
@@ -43,53 +48,85 @@ function Countdown({ remaining, period }: { remaining: number; period: number })
         strokeWidth="2.5"
         strokeDasharray={circumference}
         strokeDashoffset={circumference * (1 - remaining / period)}
-        className="transition-[stroke-dashoffset] duration-1000 ease-linear"
+        className={cn(!rollover && "transition-[stroke-dashoffset] duration-1000 ease-linear")}
       />
     </svg>
   )
 }
 
-function TotpValue({ config }: { config: TotpConfig }) {
+/** "165103" → "165 103", easier to read and type. */
+export function groupCode(code: string): string {
+  return code.length >= 6
+    ? `${code.slice(0, Math.floor(code.length / 2))} ${code.slice(Math.floor(code.length / 2))}`
+    : code
+}
+
+/** The current code, generated in the browser. Lives only while the item is open. */
+export function useTotpCode(config: TotpConfig | null): { code: string | null; remaining: number } {
   const now = useNow()
-  const step = Math.floor(now / 1000 / config.period)
+  const period = config?.period ?? 30
+  const step = Math.floor(now / 1000 / period)
   const [code, setCode] = useState<string | null>(null)
 
   useEffect(() => {
+    if (!config) return
     let current = true
-    generateTotp(config, step * config.period * 1000).then(
+    generateTotp(config, step * period * 1000).then(
       (next) => current && setCode(next),
       (error: unknown) => console.error(error)
     )
     return () => {
       current = false
     }
-  }, [config, step])
+  }, [config, step, period])
 
-  const remaining = secondsRemaining(config, now)
-  const grouped = code && code.length >= 6 ? `${code.slice(0, code.length / 2)} ${code.slice(code.length / 2)}` : code
+  return { code, remaining: config ? secondsRemaining(config, now) : 0 }
+}
+
+export function parseTotpSafely(secret: string): TotpConfig | null {
+  try {
+    return parseTotp(secret)
+  } catch (error) {
+    console.error(error)
+    return null
+  }
+}
+
+/** The verification code row's content: the code (click to copy), the countdown and a copy icon. */
+export function TotpCode({ secret }: { secret: string }) {
+  const config = useMemo(() => parseTotpSafely(secret), [secret])
+  const { code, remaining } = useTotpCode(config)
+  const [copied, copy] = useCopied()
+
+  if (!config) return <p className="text-[13px] text-danger">This authenticator key isn't valid.</p>
+  const grouped = code ? groupCode(code) : null
 
   return (
     <div className="flex items-center gap-3">
-      <span className="font-mono text-[15px] tracking-wider tabular-nums">{grouped ?? "··· ···"}</span>
+      <button
+        type="button"
+        data-field-value
+        disabled={!code}
+        aria-label={grouped ? `Copy verification code: ${grouped}` : "Verification code loading"}
+        onClick={() => code && copy(code, "Verification code")}
+        className={cn(valueButton, "font-mono text-xl font-medium tracking-wider tabular-nums")}
+      >
+        {grouped ?? "··· ···"}
+      </button>
       <span className="flex items-center gap-1.5 text-[13px] text-fg-muted tabular-nums">
         <Countdown remaining={remaining} period={config.period} />
-        {remaining}s
+        <span aria-label={`${remaining} seconds left`}>{remaining} s</span>
       </span>
-      <span className="ml-auto">{code && <CopyButton value={code} label="Copy verification code" />}</span>
+      <IconButton
+        label="Copy verification code"
+        tabIndex={-1}
+        aria-hidden
+        disabled={!code}
+        onClick={() => code && copy(code, "Verification code")}
+        className="-my-2 ml-auto -mr-1 can-hover:opacity-0 can-hover:group-hover/field:opacity-100 can-hover:group-focus-within/field:opacity-100"
+      >
+        {copied ? <Check className="text-accent" /> : <Copy />}
+      </IconButton>
     </div>
   )
-}
-
-export function TotpCode({ secret }: { secret: string }) {
-  const config = useMemo(() => {
-    try {
-      return parseTotp(secret)
-    } catch (error) {
-      console.error(error)
-      return null
-    }
-  }, [secret])
-
-  if (!config) return <p className="text-[13px] text-danger">The saved authenticator key isn't valid.</p>
-  return <TotpValue config={config} />
 }
