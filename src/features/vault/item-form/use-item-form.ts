@@ -72,7 +72,7 @@ export function useItemForm(target: FormTarget, vault: Vault) {
     () => (loaded ? validateDraft(loaded.draft, isEdit ? loaded.original : null) : {}),
     [loaded, isEdit]
   )
-  const dirty = loaded ? !isEdit || draftChanged(loaded.original, loaded.draft) : false
+  const dirty = loaded ? draftChanged(loaded.original, loaded.draft) : false
   /** The item changed on the server (seen through a sync) since the form opened. */
   const changedElsewhere = Boolean(
     editedItem && loaded?.item && editedItem.encrypted.revisionDate !== loaded.item.encrypted.revisionDate
