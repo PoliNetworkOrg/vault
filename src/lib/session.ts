@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react"
 import { ApiError, apiFetch } from "@/lib/api/client"
 import { type TwoFactorInput, passwordGrant, prelogin, refreshGrant } from "@/lib/api/identity"
 import type { TokenErrorResponse, TokenResponse } from "@/lib/api/types"
+import { clearClipboardNow } from "@/lib/clipboard"
 import { DecryptionError, EncType, PrivateKey, decryptBytes, parseEncString } from "@/lib/crypto/enc-string"
 import type { Bytes } from "@/lib/crypto/encoding"
 import { type KdfConfig, deriveMasterKey, hashMasterKey, stretchMasterKey } from "@/lib/crypto/kdf"
@@ -116,13 +117,20 @@ export async function unlock(password: string): Promise<void> {
   emit()
 }
 
+/** A value copied from the vault doesn't outlive the unlocked session. */
+function clearClipboard(): void {
+  clearClipboardNow().catch((error: unknown) => console.error(error))
+}
+
 export function lock(): void {
+  clearClipboard()
   if (!keys) return
   keys = null
   emit()
 }
 
 export function signOut(): void {
+  clearClipboard()
   refreshing = null
   stored = null
   keys = null
