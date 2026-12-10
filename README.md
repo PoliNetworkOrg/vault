@@ -30,9 +30,17 @@ same model:
 - Items from organizations, including items with their own cipher key.
 - Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server, sign out. Items marked
   for master password re-prompt ask for the password again.
+- Create logins, secure notes, cards and identities in the personal vault, optionally in a folder, and edit items of
+  every type (SSH keys except their key material): name, notes, favorite, folder, master password re-prompt, custom
+  fields, websites (add, remove, reorder), TOTP keys, card and identity fields. Organization items can be edited where
+  the organization allows it; read-only items say so.
+- A password generator (12 to 128 characters, chosen character sets, no ambiguous characters on request).
+- Move items to the trash, restore them, and delete them permanently after a confirmation.
 - Light and dark themes.
 
-The vault is read-only for now: creating and editing items is next.
+Items are encrypted in the browser before they are sent. An edit re-encrypts only what changed and keeps everything the
+client doesn't show (passkeys, password history, URI match settings, attachments…), and a stale edit is refused rather
+than overwriting a newer change.
 
 ## Development
 
@@ -52,14 +60,14 @@ The dev server proxies `/api`, `/identity`, `/icons` and `/notifications` to `VA
 talks to the server as if it were served by it. Point it at another server only with an account you can afford to
 test with.
 
-| Command                 | What it does                                                           |
-| ----------------------- | ---------------------------------------------------------------------- |
-| `pnpm dev`              | Development server                                                     |
-| `pnpm build`            | Production build in `dist/`                                            |
-| `pnpm check`            | Format check, lint and type-aware checks (Vite+: Oxfmt, Oxlint)        |
-| `pnpm typecheck`        | TypeScript                                                             |
-| `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, filters) |
-| `pnpm test:integration` | Signs in to the local Vaultwarden and decrypts the seeded vault        |
+| Command                 | What it does                                                         |
+| ----------------------- | -------------------------------------------------------------------- |
+| `pnpm dev`              | Development server                                                   |
+| `pnpm build`            | Production build in `dist/`                                          |
+| `pnpm check`            | Format check, lint and type-aware checks (Vite+: Oxfmt, Oxlint)      |
+| `pnpm typecheck`        | TypeScript                                                           |
+| `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, edits) |
+| `pnpm test:integration` | Signs in to the local Vaultwarden, decrypts, creates and edits items |
 
 ## Deployment
 
@@ -83,9 +91,9 @@ src/
   lib/crypto/    KDF, EncString, RSA and TOTP on Web Crypto
   lib/api/       Bitwarden client API calls and response types
   lib/session.ts sign-in, tokens, lock and unlock; keys stay in memory
-  lib/vault/     decrypting a sync into view models, filters and search
+  lib/vault/     decrypting a sync into view models, filters and search; drafts, edit payloads and writes
   routes/        TanStack Router file routes: /login, /lock, /vault
-  features/      pages: auth (sign-in, unlock) and vault (list, item)
+  features/      pages: auth (sign-in, unlock) and vault (list, item, item form)
   components/ui/ shared primitives
 ```
 

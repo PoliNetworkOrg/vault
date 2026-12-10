@@ -22,6 +22,11 @@ export interface VaultItem {
   reprompt: boolean
   /** The organization lets this member see the password, not only use it. */
   viewPassword: boolean
+  /** The server lets this account change the item. Personal items are always editable. */
+  canEdit: boolean
+  /** The server lets this account move the item to the trash or delete it, and restore it from the trash. */
+  canDelete: boolean
+  canRestore: boolean
   revisionDate: string
   deletedDate: string | null
   /** The item could not be decrypted; only its id and dates are meaningful. */
@@ -38,20 +43,46 @@ export interface VaultItem {
   identity: Partial<Record<IdentityField, string>> | null
   sshKey: { privateKey: string | null; publicKey: string | null; fingerprint: string | null } | null
   fields: VaultField[]
+  /**
+   * The item exactly as the server sent it, still encrypted. Edits are built from it so that fields this client
+   * doesn't model survive (`payload.ts`). Holds no decrypted data.
+   */
+  encrypted: Cipher
 }
 
 export interface Vault {
+  /** The account's user id, which Vaultwarden requires as `encryptedFor` on every item written. */
+  userId: string
+  /** Organization keys as the server sent them, encrypted to this account's public key. */
+  organizationKeys: Record<string, string>
   items: VaultItem[]
   folders: { id: string; name: string }[]
   organizations: { id: string; name: string }[]
   collections: { id: string; organizationId: string; name: string }[]
 }
 
-const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
+export const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
 
-async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Promise<VaultItem> {
+/** The key an item's values are encrypted with: its own cipher key if it has one, else its owner's key. */
+export async function cipherKey(cipher: Cipher, ownerKey: SymmetricKey): Promise<SymmetricKey> {
   // Items with their own key (cipher key encryption) store it encrypted with the owner's key.
-  const key = cipher.key ? await importAuthenticatedKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
+  return cipher.key ? importAuthenticatedKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
+}
+
+/** The key of the item's owner: the account's user key, or the organization's key. */
+export async function ownerKey(
+  cipher: Pick<Cipher, "organizationId">,
+  vault: Pick<Vault, "organizationKeys">,
+  keys: UnlockedKeys
+): Promise<SymmetricKey> {
+  if (!cipher.organizationId) return keys.userKey
+  const encrypted = vault.organizationKeys[cipher.organizationId]
+  if (!encrypted || !keys.privateKey) throw new Error(`No key for organization ${cipher.organizationId}`)
+  return importAuthenticatedKey(await keys.privateKey.decrypt(encrypted))
+}
+
+export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Promise<VaultItem> {
+  const key = await cipherKey(cipher, ownerKey)
   const text = (value: string | null | undefined) => decryptOptional(value, key)
 
   const [name, notes, login, card, identity, sshKey, fields] = await Promise.all([
@@ -133,6 +164,9 @@ function baseItem(cipher: Cipher): VaultItem {
     collectionIds: cipher.collectionIds ?? [],
     reprompt: cipher.reprompt === 1,
     viewPassword: cipher.viewPassword ?? true,
+    canEdit: cipher.edit ?? true,
+    canDelete: (cipher.edit ?? true) && cipher.permissions?.delete !== false,
+    canRestore: (cipher.edit ?? true) && cipher.permissions?.restore !== false,
     revisionDate: cipher.revisionDate,
     deletedDate: cipher.deletedDate,
     broken: false,
@@ -141,6 +175,7 @@ function baseItem(cipher: Cipher): VaultItem {
     identity: null,
     sshKey: null,
     fields: [],
+    encrypted: cipher,
   }
 }
 
@@ -148,10 +183,12 @@ function baseItem(cipher: Cipher): VaultItem {
 export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys): Promise<Vault> {
   const orgKeys = new Map<string, SymmetricKey>()
   const organizations: Vault["organizations"] = []
+  const organizationKeys: Vault["organizationKeys"] = {}
 
   await Promise.all(
     sync.profile.organizations.map(async (organization) => {
       organizations.push({ id: organization.id, name: organization.name })
+      organizationKeys[organization.id] = organization.key
       if (!keys.privateKey) return
       try {
         orgKeys.set(organization.id, await importAuthenticatedKey(await keys.privateKey.decrypt(organization.key)))
@@ -202,6 +239,8 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys): Prom
 
   const byName = <T extends { name: string }>(a: T, b: T) => collator.compare(a.name, b.name)
   return {
+    userId: sync.profile.id,
+    organizationKeys,
     items: items.sort(byName),
     folders: folders.sort(byName),
     organizations: organizations.sort(byName),

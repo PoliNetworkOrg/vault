@@ -176,6 +176,8 @@ export function Sidebar({ vault, filter, className }: { vault: Vault; filter: Va
                     ...prev,
                     filter: option.value === "all" ? undefined : option.value,
                     item: undefined,
+                    edit: undefined,
+                    create: undefined,
                   })}
                   aria-current={active ? "page" : undefined}
                   className={cn(

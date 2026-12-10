@@ -1,19 +1,17 @@
 import { Link } from "@tanstack/react-router"
 import { ArrowLeft, Eye, EyeOff, ExternalLink, Star } from "lucide-react"
-import { type FormEvent, type ReactNode, useState } from "react"
+import { type ReactNode, useState } from "react"
 
-import { Button, IconButton } from "@/components/ui/button"
+import { IconButton } from "@/components/ui/button"
 import { CopyButton } from "@/components/ui/copy-button"
-import { Spinner } from "@/components/ui/spinner"
-import { TextField } from "@/components/ui/text-field"
 import { CipherType, FieldType } from "@/lib/api/types"
 import { cn } from "@/lib/cn"
-import { formText } from "@/lib/form"
-import { verifyPassword } from "@/lib/session"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { typeLabels } from "@/lib/vault/filter"
+import { safeHref } from "@/lib/vault/validate"
 
 import { ItemIcon } from "./item-icon"
+import { RepromptGate } from "./reprompt-gate"
 import { TotpCode } from "./totp-code"
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
@@ -77,15 +75,6 @@ function Card({ title, children }: { title?: string; children: ReactNode }) {
       <div className="divide-y rounded-xl border bg-surface">{children}</div>
     </section>
   )
-}
-
-function safeHref(uri: string): string | null {
-  try {
-    const url = new URL(uri.includes("://") ? uri : `https://${uri}`)
-    return url.protocol === "https:" || url.protocol === "http:" ? url.href : null
-  } catch {
-    return null
-  }
 }
 
 function LoginFields({ item }: { item: VaultItem }) {
@@ -229,49 +218,6 @@ function CustomFields({ item }: { item: VaultItem }) {
   )
 }
 
-/** Items with master password re-prompt show their secrets only after the password is entered again. */
-function RepromptGate({ children }: { children: ReactNode }) {
-  const [confirmed, setConfirmed] = useState(false)
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  if (confirmed) return children
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    setPending(true)
-    setError(null)
-    try {
-      if (await verifyPassword(formText(event.currentTarget, "password"))) setConfirmed(true)
-      else setError("That's not your master password.")
-    } catch (caught) {
-      console.error(caught)
-      setError("The password couldn't be checked. Try again.")
-    } finally {
-      setPending(false)
-    }
-  }
-
-  return (
-    <form onSubmit={submit} className="flex flex-col gap-4 rounded-xl border bg-surface p-5">
-      <p className="text-fg-muted">This item is protected. Enter your master password to see it.</p>
-      <TextField
-        label="Master password"
-        name="password"
-        type="password"
-        autoComplete="current-password"
-        required
-        autoFocus
-        error={error}
-      />
-      <Button type="submit" variant="primary" disabled={pending} className="self-start">
-        {pending && <Spinner />}
-        Show item
-      </Button>
-    </form>
-  )
-}
-
 function locationOf(item: VaultItem, vault: Vault): string {
   if (item.organizationId) {
     const organization = vault.organizations.find((candidate) => candidate.id === item.organizationId)
@@ -283,7 +229,7 @@ function locationOf(item: VaultItem, vault: Vault): string {
   return vault.folders.find((folder) => folder.id === item.folderId)?.name ?? typeLabels[item.type].singular
 }
 
-export function ItemDetail({ item, vault }: { item: VaultItem; vault: Vault }) {
+export function ItemDetail({ item, vault, actions }: { item: VaultItem; vault: Vault; actions?: ReactNode }) {
   const body = (
     <>
       {item.type === CipherType.Login && <LoginFields item={item} />}
@@ -318,6 +264,13 @@ export function ItemDetail({ item, vault }: { item: VaultItem; vault: Vault }) {
           <p className="truncate text-[13px] text-fg-muted">{locationOf(item, vault)}</p>
         </div>
       </header>
+      {actions}
+
+      {!item.canEdit && !item.broken && (
+        <p className="rounded-lg bg-muted px-3 py-2 text-[13px] text-fg-muted">
+          Read only: your organization lets you see this item but not change it.
+        </p>
+      )}
 
       {item.deletedDate && (
         <p className="rounded-lg bg-warning-bg px-3 py-2 text-[13px] text-warning">

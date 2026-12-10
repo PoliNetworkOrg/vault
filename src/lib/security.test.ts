@@ -41,6 +41,9 @@ function login(uri: string, extra: Partial<VaultItem> = {}): VaultItem {
     collectionIds: [],
     reprompt: false,
     viewPassword: true,
+    canEdit: true,
+    canDelete: true,
+    canRestore: true,
     revisionDate: "2026-12-01T10:00:00Z",
     deletedDate: null,
     broken: false,
@@ -49,6 +52,18 @@ function login(uri: string, extra: Partial<VaultItem> = {}): VaultItem {
     identity: null,
     sshKey: null,
     fields: [],
+    encrypted: {
+      id: "item",
+      type: CipherType.Login,
+      organizationId: null,
+      folderId: null,
+      name: "",
+      notes: null,
+      favorite: false,
+      reprompt: 0,
+      revisionDate: "2026-12-01T10:00:00Z",
+      deletedDate: null,
+    },
     ...extra,
   }
 }
@@ -84,6 +99,25 @@ describe("decrypted data in the router (H2)", () => {
     const loader: unknown = vaultRoute.options.loader
     expect(await (loader as (args: unknown) => Promise<unknown>)({ context: { queryClient } })).toBeUndefined()
     expect(vaultRoute.options.gcTime).toBe(0)
+  })
+})
+
+describe("drafts stay out of the URL", () => {
+  const validate = vaultRoute.options.validateSearch as (search: Record<string, unknown>) => unknown
+
+  it("keeps only the editing flag and the type of a new item", () => {
+    expect(validate({ item: "id", edit: true, name: "Bank", password: "hunter2", notes: "x" })).toEqual({
+      filter: undefined,
+      item: "id",
+      edit: true,
+      create: undefined,
+    })
+    expect(validate({ create: CipherType.Card })).toMatchObject({ create: CipherType.Card })
+  })
+
+  it("refuses types that can't be created and malformed flags", () => {
+    expect(validate({ create: CipherType.SshKey, edit: "yes" })).toMatchObject({ create: undefined, edit: undefined })
+    expect(validate({ create: "1" })).toMatchObject({ create: undefined })
   })
 })
 

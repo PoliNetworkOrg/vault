@@ -66,7 +66,41 @@ export type CipherType = (typeof CipherType)[keyof typeof CipherType]
 
 export const FieldType = { Text: 0, Hidden: 1, Boolean: 2, Linked: 3 } as const
 
-export interface Cipher {
+/**
+ * Objects from the server may carry fields this client doesn't model: newer servers add them (passkeys, URI match
+ * settings, linked fields, archive dates…). Edits start from the object as received, so those fields round-trip
+ * instead of being dropped (`src/lib/vault/payload.ts`).
+ */
+type Open<T> = T & { [field: string]: unknown }
+
+export type CipherLoginUri = Open<{ uri: string | null; match?: number | null; uriChecksum?: string | null }>
+
+export type CipherField = Open<{ name: string | null; value: string | null; type: number; linkedId?: number | null }>
+
+export type CipherPasswordHistory = Open<{ password: string; lastUsedDate: string }>
+
+export type CipherLogin = Open<{
+  username: string | null
+  password: string | null
+  totp: string | null
+  uris?: CipherLoginUri[] | null
+  passwordRevisionDate?: string | null
+}>
+
+export type CipherCard = Open<{
+  cardholderName: string | null
+  brand: string | null
+  number: string | null
+  expMonth: string | null
+  expYear: string | null
+  code: string | null
+}>
+
+export type CipherIdentity = Open<Partial<Record<IdentityField, string | null>>>
+
+export type CipherSshKey = Open<{ privateKey: string | null; publicKey: string | null; keyFingerprint: string | null }>
+
+export type Cipher = Open<{
   id: string
   type: CipherType
   organizationId: string | null
@@ -79,26 +113,17 @@ export interface Cipher {
   key?: string | null
   edit?: boolean
   viewPassword?: boolean
+  permissions?: { delete?: boolean; restore?: boolean } | null
   revisionDate: string
   deletedDate: string | null
-  login?: {
-    username: string | null
-    password: string | null
-    totp: string | null
-    uris?: { uri: string | null }[] | null
-  } | null
-  card?: {
-    cardholderName: string | null
-    brand: string | null
-    number: string | null
-    expMonth: string | null
-    expYear: string | null
-    code: string | null
-  } | null
-  identity?: Partial<Record<IdentityField, string | null>> | null
-  sshKey?: { privateKey: string | null; publicKey: string | null; keyFingerprint: string | null } | null
-  fields?: { name: string | null; value: string | null; type: number }[] | null
-}
+  login?: CipherLogin | null
+  secureNote?: Open<{ type?: number | null }> | null
+  card?: CipherCard | null
+  identity?: CipherIdentity | null
+  sshKey?: CipherSshKey | null
+  fields?: CipherField[] | null
+  passwordHistory?: CipherPasswordHistory[] | null
+}>
 
 export const identityFields = [
   "title",
