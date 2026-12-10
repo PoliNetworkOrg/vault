@@ -76,7 +76,25 @@ test with.
 
 ## Deployment
 
-Build, then let Vaultwarden serve the output instead of its bundled web vault:
+There are two ways to run the client in front of a Vaultwarden server.
+
+**Docker image.** Every push to `main` publishes `ghcr.io/polinetworkorg/vault:latest` (amd64 and arm64). The image is
+nginx serving the build on port 8080 and proxying `/api`, `/identity`, `/icons` and `/notifications` to the server set in
+`VAULTWARDEN_UPSTREAM` (default `http://vaultwarden:80`), so the client stays same-origin. The admin panel is not
+proxied. `/healthz` answers for probes. This lets the client run on its own hostname next to the stock web vault, on
+the same server and data:
+
+```sh
+docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 ghcr.io/polinetworkorg/vault:latest
+# or, against the development server: docker compose --profile web up -d --build  →  http://127.0.0.1:8180
+```
+
+Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`.
+Vaultwarden always sends the browser back to `DOMAIN/sso-connector.html`, so the rule sends requests to that path whose
+`state` ends in `_pnvault` (only this client makes those) on to the client's own `/sso-connector.html`, query
+unchanged.
+
+**Served by Vaultwarden.** Build, then let Vaultwarden serve the output instead of its bundled web vault:
 
 ```sh
 pnpm build
@@ -85,9 +103,11 @@ WEB_VAULT_ENABLED=true
 WEB_VAULT_FOLDER=/path/to/dist
 ```
 
-With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the mount point. The admin panel
-(`/admin`) and the API are unaffected. The build respects Vaultwarden's Content Security Policy: no inline scripts, no
-`eval`, fonts bundled.
+With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the mount point. The build is also in the
+image at `/usr/share/nginx/html`. The admin panel (`/admin`) and the API are unaffected.
+
+Either way the build respects Vaultwarden's Content Security Policy: no inline scripts, no `eval`, fonts bundled. The
+image sends a stricter subset of that policy, so a build that works there works under Vaultwarden too.
 
 ## Project layout
 
