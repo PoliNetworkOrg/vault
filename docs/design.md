@@ -447,7 +447,7 @@ spelling in the UI ("Favorites", matching the API and existing copy).
 
 - **Vocabulary:** item (not entry/cipher), login, card, identity, secure note, SSH key, folder, collection,
   organization, master password, verification code (not TOTP/OTP), authenticator key, two-step login, website (not
-  URI), lock/unlock, sign in/sign out.
+  URI), lock/unlock, sign in/sign out, single sign-on (not SSO).
 - **Errors** say what happened and what to do, in our words. Map known server messages:
 
   | Server / case                                  | Shown                                                                           |
@@ -458,6 +458,9 @@ spelling in the UI ("Favorites", matching the API and existing copy).
   | Network failure                                | "Couldn't reach the server. Check your connection and try again."               |
   | Wrong password on unlock / re-prompt           | "That's not your master password."                                              |
   | Sync failed                                    | InlineAlert "Couldn't sync. Showing the vault from {time}." + Retry             |
+  | "SSO sign-in is required"                      | Sign-in page offers single sign-on only                                         |
+  | Single sign-on refused (signups, domain…)      | One sentence per case: who can fix it (`errors.ts`)                             |
+  | Single sign-on answer not from this tab        | "This sign-in wasn't started in this tab… Sign in again."                       |
   | Clipboard write failed                         | toast error "Couldn't copy. Select the value and copy it yourself."             |
 
   Never show server time, IP addresses, stack traces or any decrypted value in an error.
