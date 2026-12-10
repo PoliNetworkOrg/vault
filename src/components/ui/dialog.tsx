@@ -74,7 +74,7 @@ export function Dialog({
       // bubble through portals to the component tree, so this still matters here.
       onKeyDown={(event) => event.stopPropagation()}
       className={cn(
-        "pn-dialog max-h-[calc(100dvh-2rem)] w-full max-w-none overflow-y-auto border bg-surface-raised p-0 text-fg shadow-modal backdrop:bg-scrim",
+        "pn-dialog max-h-[calc(100dvh-max(2rem,env(safe-area-inset-top)+0.5rem))] w-full max-w-none overflow-y-auto border bg-surface-raised p-0 text-fg shadow-modal backdrop:bg-scrim",
         // Bottom sheet on phones, centred panel from 760px.
         "mx-0 mt-auto mb-0 rounded-t-pn-6 pb-[env(safe-area-inset-bottom)] shell:m-auto shell:w-[calc(100%-2rem)] shell:rounded-pn-6 shell:pb-0",
         sizes[size],

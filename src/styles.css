@@ -229,6 +229,13 @@
     font-synthesis: none;
   }
 
+  /* A phone held sideways: nothing goes under the notch or the rounded corners. Top and bottom insets are handled by
+     the bars and lists that touch those edges. */
+  #root {
+    padding-right: env(safe-area-inset-right);
+    padding-left: env(safe-area-inset-left);
+  }
+
   ::selection {
     background: var(--pn-selection);
   }
@@ -299,6 +306,14 @@
     }
   }
 
+  /* The phone's navigation drawer slides in from the left edge it is attached to. */
+  .pn-drawer[open] {
+    animation: pn-drawer-in 220ms var(--pn-ease-out);
+  }
+  .pn-drawer[open]::backdrop {
+    animation: pn-fade-in 200ms var(--pn-ease-out);
+  }
+
   .pn-toast-in {
     animation: pn-toast-in 160ms var(--pn-ease-out);
   }
@@ -332,6 +347,12 @@
   from {
     transform: translateY(24px);
     opacity: 0;
+  }
+}
+
+@keyframes pn-drawer-in {
+  from {
+    transform: translateX(-100%);
   }
 }
 

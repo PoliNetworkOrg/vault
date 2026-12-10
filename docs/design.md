@@ -29,9 +29,36 @@ that role) and autofill (not possible from a web page).
 
 ### 2.1 Layout per breakpoint
 
-Breakpoints stay `shell` = 760px (47.5rem) and `wide` = 1100px (68.75rem). Surfaces follow "borders separate": the
-sidebar/rail on `--pn-panel` with a right border, the list on `--pn-surface` with a right border, the item pane on the
-`--pn-bg` canvas holding bordered `--pn-surface` cards.
+Surfaces follow "borders separate": the sidebar/rail on `--pn-panel` with a right border, the list on `--pn-surface`
+with a right border, the item pane on the `--pn-bg` canvas holding bordered `--pn-surface` cards.
+
+| Width (`@theme` in `src/styles.css`) | Layout                                                                   |
+| ------------------------------------ | ------------------------------------------------------------------------ |
+| below 760px                          | phone: one pane at a time, top bar, navigation drawer, floating New item |
+| `shell:` 760px (47.5rem)             | tablet: 64px rail, list 288px, item beside it                            |
+| `lg:` 1024px (64rem)                 | the list widens to 320px                                                 |
+| `wide:` 1100px (68.75rem)            | desktop: 240px sidebar, list 360px                                       |
+| `desk:` 1440px (90rem)               | list 400px                                                               |
+
+The window decides the shell; **the item pane's own width decides its content.** The pane (`<section aria-label="Item">`
+in `vault-page.tsx`) is a size container, and the hero, the editor and its grids use container queries: `@md` (448px)
+shows the editor's type icon and keeps a row's move/remove buttons beside its input, `@lg` (512px) puts the hero's
+actions beside the title and lays out two-column grids (folder and organization, identity fields, the generator's
+switches). At 760–1000px the pane beside the list is narrower than a phone, so window breakpoints alone squeezed a
+title into "GitHu / b". Use a container query, not a window breakpoint, for anything inside the pane.
+
+Mobile basics, for every page:
+
+- The viewport meta has `viewport-fit=cover`; the bars, lists, sheets, drawer, toasts and the floating button pad
+  themselves with `env(safe-area-inset-*)`, and `#root` pads left and right for a phone held sideways.
+- Heights use `dvh` (`h-dvh`, `min-h-dvh`), never `vh`, so the browser's own bars don't cut the page off.
+- Inputs, selects and textareas are 16px on coarse pointers (`fieldControl`), so iOS doesn't zoom in on focus.
+- Every tap target is at least 44px on coarse pointers: buttons, icon buttons, menu items, pills, drawer links, the
+  reveal and generate buttons inside fields, palette rows; a field's value grows its hit area with a transparent
+  `::before` so the text doesn't move.
+- Nothing is hover-only: actions that fade in on hover (`can-hover:`) are always visible on touch, and tooltips and
+  `Kbd` hints don't show on touch.
+- No horizontal scrolling of the page from 320px up (only the filter pills scroll sideways, inside their row).
 
 #### Desktop, ≥1100px
 
@@ -88,7 +115,7 @@ sidebar/rail on `--pn-panel` with a right border, the list on `--pn-surface` wit
 │ 🔒 │                          │  └───────────────────────────────────┘ │
 │(MR)│                          │                                        │
 └────┴──────────────────────────┴────────────────────────────────────────┘
- rail 64   list 320                item pane (flex, 24px padding)
+ rail 64   list 288 (320 from 1024) item pane (flex, 24px padding)
 ```
 
 - The sidebar collapses into a 64px rail like the admin's: logo (All items), Search (opens the palette), All items,
@@ -96,13 +123,16 @@ sidebar/rail on `--pn-panel` with a right border, the list on `--pn-surface` wit
 - Folders, types, collections and Trash live in the list title, which becomes a menu button ("Social ▾", the `h1`'s
   text inside a button) listing the same groups as the desktop sidebar, with counts.
 - List and item are side by side; the back link disappears at this width.
+- The pane is 380–460px wide here, so the hero stacks: icon and title on one line, then ★, Edit and `⋯` under them
+  (beside the title from a 512px pane). The editor drops the type icon below a 448px pane and keeps one column below
+  512px.
 
 #### Phone, below 760px
 
 ```
 List                                   Item                                  Editing
 ┌──────────────────────────────────┐   ┌──────────────────────────────────┐   ┌──────────────────────────────────┐
-│ (PN) Vault            🔍  🔒 (MR) │   │ ‹ Social               ☆   ⋯     │   │ ‹ Cancel     Edit item           │ 56px top bar
+│ ☰ (PN) Vault          🔍  🔒 (MR) │   │ ‹ Social               ☆   ⋯     │   │ ‹ Cancel     Edit item           │ 56px top bar
 │ All items                        │   │ ┌────┐                           │   │ Name                             │
 │ 47 items                         │   │ │ ◎  │ Instagram                 │   │ [Instagram                     ] │
 │ [🔍 Search…                     ]│   │ └────┘ Login · Social            │   │ ┌──────────────────────────────┐ │
@@ -112,16 +142,26 @@ List                                   Item                                  Edi
 │ ┌──┐ Airbnb                      │   │ ├──────────────────────────────┤ │   │ │ [••••••••••••   👁 ⚄ ]       │ │
 │ └──┘ mario.rossi@gmail.com       │   │ │ Password                     │ │   │ │ ▰▰▰▱ Good                    │ │
 │  …                               │   │ │ ••••••••••••          👁  ⎘  │ │   │ └──────────────────────────────┘ │
-│                                  │   │ └──────────────────────────────┘ │   │  …                               │
-│                                  │   │ [          Edit item          ] │   │┌────────────────────────────────┐│
-│                                  │   │ Last edited 10 Dec 2026, 21:53  │   ││ [Cancel]          [Save item]  ││ sticky footer
+│                             ╭──╮ │   │ └──────────────────────────────┘ │   │  …                               │
+│                             │＋│ │   │ [          Edit item          ] │   │┌────────────────────────────────┐│
+│                             ╰──╯ │   │ Last edited 10 Dec 2026, 21:53  │   ││ [Cancel]          [Save item]  ││ sticky footer
 └──────────────────────────────────┘   └──────────────────────────────────┘   └────────────────────────────────┘
 ```
 
-- Top bar 56px: logo, title (current filter on the list, back + parent filter name on an item), palette search,
-  Lock, account avatar (menu: Settings, Theme, Sync, Sign out). The list title `h1` is visible under the bar.
+- Top bar 56px: the drawer's ☰ button, logo, palette search, Lock, account avatar (menu: Settings, Theme, Sync, Sign
+  out). On an item the bar is the item's own: back + parent filter name, ★ and `⋯`. The list title `h1` is visible
+  under the bar.
+- Navigation drawer (`NavDrawer` in `sidebar.tsx`): the sidebar's places, types, folders, collections and Trash, with
+  counts, in a native modal `<dialog>` from the left edge, `min(320px, 100vw − 48px)` wide, on `--pn-panel` with
+  `--pn-shadow-modal` over the scrim. It opens on the current place (focused), closes on Esc, the scrim, its close
+  button or a followed link, returns focus to the button that opened it, and closes itself if the window widens past
+  760px.
 - Filters: horizontally scrolling pills under the search (All, Favorites, then non-empty types) and a final "More"
-  pill opening a bottom-sheet dialog with folders, collections and Trash. The current pill stays in view (admin §2).
+  pill opening the drawer. The current pill stays in view (admin §2).
+- New item is a 56px round floating button (`--pn-accent-solid`, `--pn-shadow-float`) at the bottom right, 16px plus
+  the safe area from the edges, opening the same type menu upwards; the list header has no New item button on phones,
+  and the list pads its end so the last row scrolls clear of it. Not shown in Trash or on an item.
+- Opening an item pushes a history entry (the item is in the URL), so the browser's back gesture returns to the list.
 - Item view: full width, the back button names where it goes ("‹ Social"), the hero stacks, Edit is a full-width
   `outline` button under the cards. Copy, reveal and open are always visible (no hover), 44px targets.
 - Respect `env(safe-area-inset-*)` for the top bar, the sticky footer and toasts.
@@ -179,12 +219,13 @@ New (N) and changed (C) primitives. States listed are the ones to implement; eve
 | `ItemRow`                                          | C               | 56px; `ItemIcon` 36px; name 14/500 truncated with `title`; subtitle 13 muted; trailing ★ (favourite) and 🔒 (re-prompt) at 14px muted. Focus ring **inset** (`outline-offset: -2px`) so `content-visibility` can't clip it.                                                                                                                                                                                                                                                                                       | rest, hover, selected (`--pn-row-selected` + 3px `--pn-accent` bar on the left, inside the radius), selected+focused (both), broken (name in `--pn-danger-fg`, "Couldn't decrypt" subtitle) |
 | `ItemList`                                         | C               | `role="listbox"` with `aria-activedescendant`; one tab stop. Keys in §2.8. Scrolls the selection into view on load and after search. Keeps the selected item when it is still in the filtered results; otherwise selects nothing.                                                                                                                                                                                                                                                                                 | loading (8 skeleton rows), empty (`EmptyState`), results, no results                                                                                                                        |
 | `ItemIcon`                                         | C               | Tiles 36 (list), 56 (hero), 24 (palette). Favicon tiles: `--pn-favicon-bg` + `--pn-media-ring`; type tiles: `--pn-sunken` + Lucide icon in `--pn-fg-muted`. Same `iconHost` guard everywhere (palette included).                                                                                                                                                                                                                                                                                                  | favicon, type fallback, image error → fallback                                                                                                                                              |
-| `ItemHeader`                                       | N               | Hero: tile 56, title 24/600 (wraps ≤3 lines), meta 13 muted "Type · Location", right: ★ toggle, Edit (`outline`), `⋯` `Menu`. Phone: stacked, actions in the top bar and an Edit button at the end. Trash banner (`InlineAlert` warning) and "Couldn't decrypt" (danger) sit under it.                                                                                                                                                                                                                            | view, trash, broken                                                                                                                                                                         |
+| `ItemHeader`                                       | N               | Hero: tile 56, title 24/600 (wraps ≤3 lines), meta 13 muted "Type · Location", right (from a 512px pane; under the title below it): ★ toggle, Edit (`outline`), `⋯` `Menu`. Phone: stacked, actions in the top bar and an Edit button at the end. Trash banner (`InlineAlert` warning) and "Couldn't decrypt" (danger) sit under it.                                                                                                                                                                              | view, trash, broken                                                                                                                                                                         |
 | `FieldGroup`                                       | C (was `Card`)  | Optional title (14/600 `--pn-fg`, outside, 8px above) + bordered card. Titles only when a type has more than one group (Login: none for the first card, "Websites", "Custom fields", "Notes"). A secure note has one group and no title (fixes "Notes / Notes").                                                                                                                                                                                                                                                  | —                                                                                                                                                                                           |
 | `FieldRow`                                         | C (was `Field`) | `<div role="group" aria-labelledby>` or `<dt>/<dd>`: label 12 muted; value as a `<button>` "Copy {label}" with the value (or mask) as its text, wrapping; actions right. Secret rows: mask of 12 dots, reveal (always visible), copy. Revealed secrets use character classes (digits `--pn-accent`, symbols `--pn-fg-muted`). Multiline values: selectable text, explicit Copy. URI rows: value is a link-styled button that copies; ↗ opens. Org-hidden values: "Hidden by your organization" muted, no actions. | rest, hover (row tint, copy icon in), focus-within, revealed, copied (toast only), hidden-by-org                                                                                            |
 | `TotpRow`                                          | C               | Code 20/500 DM Mono "165 103", countdown ring 20px + "25 s" 13 muted; ring `--pn-accent`, `--pn-warning-solid` in the last 5 s (not danger: nothing is wrong); no transition on the rollover tick; reduced motion: no transition. Whole code is click-to-copy.                                                                                                                                                                                                                                                    | counting, last-5s, invalid key ("This authenticator key isn't valid.")                                                                                                                      |
 | `RepromptGate`                                     | C               | Lock icon tile 40, "This item is protected" 15/600, one line, password field (with Show toggle) + "Unlock item" primary. Focuses the field only when opened by click or Enter, not by arrow keys.                                                                                                                                                                                                                                                                                                                 | locked, checking, wrong password (field error), unlocked                                                                                                                                    |
 | `LargeTypeDialog`                                  | N               | Native `<dialog>`, title "{Item} password", wrapping grid of 48×64 cells (40 DM Mono) with 12px index; Close button and Esc. Closes on lock and on `visibilitychange` → hidden.                                                                                                                                                                                                                                                                                                                                   | open                                                                                                                                                                                        |
+| `NavDrawer`                                        | N               | Phone only. The sidebar's nav groups in a native modal `<dialog>` from the left edge, full height (`100dvh`), safe-area padded; 44px links; header with the logo (the dialog's name) and a Close button. See §2.1 Phone.                                                                                                                                                                                                                                                                                          | closed, open                                                                                                                                                                                |
 | `Menu`                                             | N               | Portal with fixed positioning (`useAnchoredPosition`), roving focus, items 36px, `--pn-r-2`, raised surface, float shadow; destructive items in danger text.                                                                                                                                                                                                                                                                                                                                                      | closed, open, item hover/focus, disabled                                                                                                                                                    |
 | `AccountMenu`                                      | N               | From the sidebar footer / rail / top-bar avatar: email (muted, truncated), Settings, Theme (System / Light / Dark), Sync now ("Synced 2 min ago" as the item's hint), divider, Sign out.                                                                                                                                                                                                                                                                                                                          | —                                                                                                                                                                                           |
 | `CommandPalette`                                   | N               | Native `<dialog>` 560px wide, 15vh from the top (full-screen sheet on phone); 52px input "Search items, folders and actions"; sections Items (max 8), Filters, Actions; ↑/↓, Enter, → or Tab for item actions, Esc closes (clears first). Opens from ⌘K/Ctrl+K, the rail/top-bar search icon. Empty: "No items or actions match".                                                                                                                                                                                 | closed, open, no results, item actions                                                                                                                                                      |
@@ -304,6 +345,7 @@ Follow admin §6. In this app:
 | Toast                                                                                      | in: opacity + `translateY(8px → 0)` 160ms `--pn-ease-out`; out: opacity 120ms `--pn-ease-in` |
 | Menu, tooltip, palette, generator panel                                                    | opacity + scale .97→1 from the trigger, 160ms in / 120ms out                                 |
 | Dialog (large type, confirm), phone bottom sheet                                           | opacity (+ scale .97, or slide up on phone) 200ms in / 150ms out, scrim fades                |
+| Phone navigation drawer                                                                    | slides in from the left edge 220ms `--pn-ease-out`, scrim fades; closes without motion       |
 | TOTP ring                                                                                  | linear 1 s per tick; no transition on the rollover tick; none with reduced motion            |
 | Skeleton                                                                                   | opacity pulse 1.4s, the only loop besides spinners                                           |
 | Strength meter                                                                             | segment fill colour 150ms; no width animation                                                |

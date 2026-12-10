@@ -16,7 +16,7 @@ export function AuthLayout({
   children: ReactNode
 }) {
   return (
-    <main className="flex min-h-dvh justify-center bg-bg px-4 pt-[max(2rem,8vh)] pb-10 shell:pt-[max(3rem,12vh)]">
+    <main className="flex min-h-dvh justify-center bg-bg px-4 pt-[max(2rem+env(safe-area-inset-top),8dvh)] pb-[calc(2.5rem+env(safe-area-inset-bottom))] shell:pt-[max(3rem+env(safe-area-inset-top),12dvh)]">
       <div className="flex h-fit w-full max-w-[400px] flex-col gap-6">
         <div className="flex items-center gap-3">
           <img src={logoUrl} alt="" width={40} height={40} className="size-10 rounded-pn-4" />
