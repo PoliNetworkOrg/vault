@@ -10,16 +10,82 @@ Vaultwarden stores only encrypted data. Everything a person sees in the vault is
 derived from their master password, and the server never receives that password or the keys. This client follows the
 same model:
 
-- It is a static single-page app. There is no server-side rendering and no backend of its own: rendering on a server
-  would mean handing it either plaintext or keys, and the server has neither.
-- Keys are derived and items decrypted with the Web Crypto API (Argon2id through WebAssembly), following the Bitwarden
-  protocol, so existing accounts, items and organizations work as they are.
+- It is a static single-page app (Vite, React, TanStack Router and Query). There is no server-side rendering and no
+  backend of its own: rendering on a server would mean handing it either plaintext or keys, and the server has neither.
+- Keys are derived and items decrypted with the Web Crypto API (Argon2id through WebAssembly, loaded only for accounts
+  that use it), following the Bitwarden protocol, so existing accounts, items and organizations work as they are.
 - The build output can replace Vaultwarden's bundled web vault (`WEB_VAULT_FOLDER`), so the client is served from the
-  same origin as the API and needs no CORS configuration.
+  same origin as the API and needs no CORS configuration. Routes live in the URL hash (`/#/vault`) because Vaultwarden
+  serves the web vault as static files with no fallback to `index.html`.
 
-## Status
+## What it does today
 
-Early development. See the open issues and pull requests for what is being worked on.
+- Sign in with the master password (PBKDF2 or Argon2id accounts), with two-step login through an authenticator app,
+  email or YubiKey OTP.
+- Browse and search the vault: logins, cards, identities, secure notes and SSH keys, filtered by type, folder,
+  favorites, organization collection or trash.
+- Item details with copy buttons, hidden fields that reveal on request, live TOTP codes and website icons.
+- Items from organizations, including items with their own cipher key.
+- Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server, sign out. Items marked
+  for master password re-prompt ask for the password again.
+- Light and dark themes.
+
+The vault is read-only for now: creating and editing items is next.
+
+## Development
+
+You need Node 24.7 or later, pnpm 10 (`corepack enable`) and, for a local server, Docker.
+
+```sh
+pnpm install
+cp .env.example .env.local
+docker compose up -d   # a disposable Vaultwarden on 127.0.0.1:8099
+pnpm seed              # a test account with sample items
+pnpm dev
+```
+
+Open http://localhost:5173 and sign in as `tester@example.org` with the password `correct horse battery staple`.
+
+The dev server proxies `/api`, `/identity`, `/icons` and `/notifications` to `VAULT_PROXY_TARGET`, so the client
+talks to the server as if it were served by it. Point it at another server only with an account you can afford to
+test with.
+
+| Command                 | What it does                                                           |
+| ----------------------- | ---------------------------------------------------------------------- |
+| `pnpm dev`              | Development server                                                     |
+| `pnpm build`            | Production build in `dist/`                                            |
+| `pnpm check`            | Format check, lint and type-aware checks (Vite+: Oxfmt, Oxlint)        |
+| `pnpm typecheck`        | TypeScript                                                             |
+| `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, filters) |
+| `pnpm test:integration` | Signs in to the local Vaultwarden and decrypts the seeded vault        |
+
+## Deployment
+
+Build, then let Vaultwarden serve the output instead of its bundled web vault:
+
+```sh
+pnpm build
+# Vaultwarden configuration
+WEB_VAULT_ENABLED=true
+WEB_VAULT_FOLDER=/path/to/dist
+```
+
+With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the mount point. The admin panel
+(`/admin`) and the API are unaffected. The build respects Vaultwarden's Content Security Policy: no inline scripts, no
+`eval`, fonts bundled.
+
+## Project layout
+
+```
+src/
+  lib/crypto/    KDF, EncString, RSA and TOTP on Web Crypto
+  lib/api/       Bitwarden client API calls and response types
+  lib/session.ts sign-in, tokens, lock and unlock; keys stay in memory
+  lib/vault/     decrypting a sync into view models, filters and search
+  routes/        TanStack Router file routes: /login, /lock, /vault
+  features/      pages: auth (sign-in, unlock) and vault (list, item)
+  components/ui/ shared primitives
+```
 
 ## License
 

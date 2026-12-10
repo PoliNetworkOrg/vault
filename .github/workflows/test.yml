@@ -1,0 +1,49 @@
+name: Test
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Typecheck, lint, test and build
+    runs-on: ubuntu-latest
+    services:
+      # A disposable Vaultwarden for the integration test.
+      vaultwarden:
+        image: vaultwarden/server:1.37.5
+        env:
+          SIGNUPS_ALLOWED: "true"
+          # A throwaway server: no volume to persist.
+          I_REALLY_WANT_VOLATILE_STORAGE: "true"
+        ports:
+          - 8099:80
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: "package.json"
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Run Vite+ checks
+        run: pnpm check
+      - name: Unit tests
+        run: pnpm test
+      - name: Integration test
+        run: |
+          until curl -sf http://127.0.0.1:8099/alive; do sleep 1; done
+          pnpm seed
+          pnpm test:integration
+      - name: Build
+        run: pnpm build

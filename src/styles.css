@@ -1,0 +1,162 @@
+@import "@fontsource/dm-mono/400.css";
+@import "@fontsource/dm-mono/500.css";
+@import "@fontsource-variable/dm-sans/opsz.css";
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+/* The layout breakpoints: `shell:` gets the sidebar, `wide:` shows the item beside the list. */
+@theme {
+  --breakpoint-shell: 47.5rem;
+  --breakpoint-wide: 68.75rem;
+}
+
+/* Design tokens, shared with PoliNetwork's other tools (brand hue 257.4, neutrals hue 250). */
+:root {
+  --pn-brand-50: #f2f7fe;
+  --pn-brand-100: #e2eeff;
+  --pn-brand-200: #c5ddff;
+  --pn-brand-300: #95c0fe;
+  --pn-brand-400: #619cf1;
+  --pn-brand-500: #3578d7;
+  --pn-brand-600: #1156ae;
+  --pn-brand-700: #0a448e;
+  --pn-brand-800: #0a366f;
+  --pn-brand-900: #0a2953;
+  --pn-brand-950: #071a36;
+
+  --pn-n-0: #ffffff;
+  --pn-n-50: #f9fafc;
+  --pn-n-100: #f2f4f7;
+  --pn-n-200: #e4e8ed;
+  --pn-n-400: #9da6ae;
+  --pn-n-500: #727c86;
+  --pn-n-600: #58626c;
+  --pn-n-900: #121b25;
+  --pn-n-950: #060e16;
+
+  --pn-bg: #f6f7f9;
+  --pn-surface: var(--pn-n-0);
+  --pn-raised: var(--pn-n-0);
+  --pn-panel: #fbfcfd;
+  --pn-sunken: var(--pn-n-50);
+  --pn-muted: var(--pn-n-100);
+  --pn-active: var(--pn-n-200);
+  --pn-line: oklch(0.22 0.024 250 / 0.1);
+  --pn-line-strong: oklch(0.22 0.024 250 / 0.18);
+  --pn-fg: var(--pn-n-900);
+  --pn-fg-muted: var(--pn-n-600);
+  --pn-fg-subtle: var(--pn-n-500);
+  --pn-accent: var(--pn-brand-600);
+  --pn-accent-solid: var(--pn-brand-600);
+  --pn-accent-solid-hover: var(--pn-brand-700);
+  --pn-accent-solid-fg: #ffffff;
+  --pn-accent-soft: var(--pn-brand-50);
+  --pn-hover: color-mix(in oklab, var(--pn-brand-500) 6%, var(--pn-surface));
+  --pn-selection: var(--pn-brand-200);
+  --pn-focus: var(--pn-brand-500);
+  --pn-danger-fg: #8c2d28;
+  --pn-danger-bg: #ffefed;
+  --pn-danger-solid: #a43b35;
+  --pn-warning-fg: #774500;
+  --pn-warning-bg: #fff1e4;
+  --pn-shadow-float:
+    0 0 0 1px oklch(0.22 0.024 250 / 0.06), 0 2px 4px oklch(0.22 0.024 250 / 0.04),
+    0 8px 24px oklch(0.22 0.024 250 / 0.08);
+  --pn-ease-out: cubic-bezier(0.32, 0.72, 0, 1);
+
+  color-scheme: light;
+}
+
+.dark {
+  --pn-bg: #090f15;
+  --pn-surface: #11181f;
+  --pn-raised: #192028;
+  --pn-panel: #0b1218;
+  --pn-sunken: #0d141a;
+  --pn-muted: #1b222a;
+  --pn-active: oklch(1 0 0 / 0.08);
+  --pn-line: #262f38;
+  --pn-line-strong: #353e47;
+  --pn-fg: var(--pn-n-100);
+  --pn-fg-muted: var(--pn-n-400);
+  --pn-fg-subtle: var(--pn-n-500);
+  --pn-accent: var(--pn-brand-300);
+  --pn-accent-solid: var(--pn-brand-400);
+  --pn-accent-solid-hover: var(--pn-brand-300);
+  --pn-accent-solid-fg: var(--pn-n-950);
+  --pn-accent-soft: var(--pn-brand-900);
+  --pn-hover: color-mix(in oklab, var(--pn-brand-300) 7%, var(--pn-raised));
+  --pn-selection: var(--pn-brand-800);
+  --pn-focus: var(--pn-brand-300);
+  --pn-danger-fg: #ffa196;
+  --pn-danger-bg: #3b1c19;
+  --pn-danger-solid: #c9524a;
+  --pn-warning-fg: #f3ad66;
+  --pn-warning-bg: #372108;
+  --pn-shadow-float: 0 0 0 1px var(--pn-line-strong), 0 8px 24px oklch(0 0 0 / 0.5);
+
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "DM Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, monospace;
+
+  --color-bg: var(--pn-bg);
+  --color-surface: var(--pn-surface);
+  --color-raised: var(--pn-raised);
+  --color-panel: var(--pn-panel);
+  --color-sunken: var(--pn-sunken);
+  --color-muted: var(--pn-muted);
+  --color-active: var(--pn-active);
+  --color-line: var(--pn-line);
+  --color-line-strong: var(--pn-line-strong);
+  --color-fg: var(--pn-fg);
+  --color-fg-muted: var(--pn-fg-muted);
+  --color-fg-subtle: var(--pn-fg-subtle);
+  --color-accent: var(--pn-accent);
+  --color-accent-solid: var(--pn-accent-solid);
+  --color-accent-solid-hover: var(--pn-accent-solid-hover);
+  --color-accent-solid-fg: var(--pn-accent-solid-fg);
+  --color-accent-soft: var(--pn-accent-soft);
+  --color-hover: var(--pn-hover);
+  --color-focus: var(--pn-focus);
+  --color-danger: var(--pn-danger-fg);
+  --color-danger-bg: var(--pn-danger-bg);
+  --color-danger-solid: var(--pn-danger-solid);
+  --color-warning: var(--pn-warning-fg);
+  --color-warning-bg: var(--pn-warning-bg);
+
+  --shadow-float: var(--pn-shadow-float);
+  --ease-out: var(--pn-ease-out);
+}
+
+@layer base {
+  * {
+    border-color: var(--pn-line);
+  }
+
+  body {
+    @apply min-w-80 bg-bg font-sans text-sm text-fg antialiased;
+    font-optical-sizing: auto;
+    font-synthesis: none;
+  }
+
+  ::selection {
+    background: var(--pn-selection);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--pn-focus);
+    outline-offset: 2px;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: default;
+  }
+}

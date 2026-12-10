@@ -1,0 +1,14 @@
+# A disposable Vaultwarden for development: `docker compose up -d`, then `pnpm seed`.
+# Its data lives in a volume; `docker compose down -v` deletes it.
+services:
+  vaultwarden:
+    image: vaultwarden/server:1.37.5
+    environment:
+      SIGNUPS_ALLOWED: "true"
+    ports:
+      - "127.0.0.1:8099:80"
+    volumes:
+      - vaultwarden-data:/data
+
+volumes:
+  vaultwarden-data:
