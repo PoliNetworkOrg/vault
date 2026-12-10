@@ -5,8 +5,12 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 
 import { getStatus, subscribe } from "@/lib/session"
+import { startThemeSync } from "@/lib/theme"
 
 import { createAppRouter } from "./router"
+
+// Keeps the page in step with the theme preference and, under "System", with the operating system, on every page.
+startThemeSync()
 
 const queryClient = new QueryClient()
 const router = createAppRouter(queryClient)

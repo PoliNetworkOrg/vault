@@ -4,11 +4,14 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:is(.dark *));
+/* Devices that hover: row actions fade in on hover and focus there, and stay visible on touch screens. */
+@custom-variant can-hover (@media (hover: hover) and (pointer: fine));
 
 /* The layout breakpoints: `shell:` gets the sidebar, `wide:` shows the item beside the list. */
 @theme {
   --breakpoint-shell: 47.5rem;
   --breakpoint-wide: 68.75rem;
+  --breakpoint-desk: 90rem;
 }
 
 /* Design tokens, shared with PoliNetwork's other tools (brand hue 257.4, neutrals hue 250). */
@@ -65,6 +68,41 @@
     0 8px 24px oklch(0.22 0.024 250 / 0.08);
   --pn-ease-out: cubic-bezier(0.32, 0.72, 0, 1);
 
+  /* Shared with the admin dashboard, so the same components look the same in both tools. */
+  --pn-surface-raised: var(--pn-raised);
+  --pn-nav: var(--pn-n-0);
+  --pn-nav-active: var(--pn-n-200);
+  --pn-accent-hover: var(--pn-brand-700);
+  --pn-accent-soft-hover: var(--pn-brand-100);
+  --pn-hover-line: color-mix(in oklab, var(--pn-accent) 40%, var(--pn-line-strong));
+  --pn-success-fg: #00642b;
+  --pn-success-bg: #e8f9eb;
+  --pn-success-solid: #007835;
+  --pn-warning-solid: #8e5300;
+  --pn-danger-solid-hover: #8c2d28;
+  --pn-info-fg: var(--pn-brand-700);
+  --pn-info-bg: var(--pn-brand-50);
+  --pn-scrim: oklch(0.16 0.02 250 / 0.4);
+  --pn-shadow-modal:
+    0 0 0 1px oklch(0.22 0.024 250 / 0.06), 0 4px 8px oklch(0.22 0.024 250 / 0.04),
+    0 24px 48px oklch(0.22 0.024 250 / 0.12);
+  --pn-media-ring: inset 0 0 0 1px oklch(0 0 0 / 0.1);
+  --pn-r-1: 4px;
+  --pn-r-2: 6px;
+  --pn-r-3: 8px;
+  --pn-r-4: 10px;
+  --pn-r-5: 12px;
+  --pn-r-6: 14px;
+  --pn-r-full: 999px;
+  --pn-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --pn-ease-move: cubic-bezier(0.45, 0, 0.2, 1);
+
+  /* Vault */
+  --pn-row-selected: var(--pn-brand-100); /* with a 3px --pn-accent bar; the fill alone is too faint */
+  --pn-favicon-bg: var(--pn-n-0);
+  --pn-secret-digit: var(--pn-accent);
+  --pn-secret-symbol: var(--pn-fg-muted);
+
   color-scheme: light;
 }
 
@@ -95,6 +133,25 @@
   --pn-warning-fg: #f3ad66;
   --pn-warning-bg: #372108;
   --pn-shadow-float: 0 0 0 1px var(--pn-line-strong), 0 8px 24px oklch(0 0 0 / 0.5);
+
+  --pn-nav: #060b11;
+  --pn-nav-active: oklch(1 0 0 / 0.08);
+  --pn-accent-hover: var(--pn-brand-200);
+  --pn-accent-soft-hover: var(--pn-brand-950);
+  --pn-hover-line: color-mix(in oklab, var(--pn-accent) 35%, var(--pn-line-strong));
+  --pn-success-fg: #83d494;
+  --pn-success-bg: #122d19;
+  --pn-success-solid: #83d494;
+  --pn-warning-solid: #f3ad66;
+  --pn-danger-solid-hover: #a83e37;
+  --pn-info-fg: var(--pn-brand-300);
+  --pn-info-bg: var(--pn-brand-900);
+  --pn-scrim: oklch(0 0 0 / 0.6);
+  --pn-shadow-modal: 0 0 0 1px var(--pn-line-strong), 0 24px 48px oklch(0 0 0 / 0.6);
+  --pn-media-ring: inset 0 0 0 1px oklch(1 0 0 / 0.1);
+
+  --pn-row-selected: var(--pn-brand-900);
+  --pn-favicon-bg: oklch(0.94 0.005 250); /* a dimmed white, so dark favicons stay legible */
 
   color-scheme: dark;
 }
@@ -127,9 +184,38 @@
   --color-danger-solid: var(--pn-danger-solid);
   --color-warning: var(--pn-warning-fg);
   --color-warning-bg: var(--pn-warning-bg);
+  --color-warning-solid: var(--pn-warning-solid);
+  --color-success: var(--pn-success-fg);
+  --color-success-bg: var(--pn-success-bg);
+  --color-success-solid: var(--pn-success-solid);
+  --color-danger-solid-hover: var(--pn-danger-solid-hover);
+  --color-info: var(--pn-info-fg);
+  --color-info-bg: var(--pn-info-bg);
+  --color-surface-raised: var(--pn-surface-raised);
+  --color-nav: var(--pn-nav);
+  --color-nav-active: var(--pn-nav-active);
+  --color-accent-hover: var(--pn-accent-hover);
+  --color-accent-soft-hover: var(--pn-accent-soft-hover);
+  --color-hover-line: var(--pn-hover-line);
+  --color-row-selected: var(--pn-row-selected);
+  --color-favicon-bg: var(--pn-favicon-bg);
+  --color-secret-digit: var(--pn-secret-digit);
+  --color-secret-symbol: var(--pn-secret-symbol);
+  --color-scrim: var(--pn-scrim);
+
+  --radius-pn-1: var(--pn-r-1);
+  --radius-pn-2: var(--pn-r-2);
+  --radius-pn-3: var(--pn-r-3);
+  --radius-pn-4: var(--pn-r-4);
+  --radius-pn-5: var(--pn-r-5);
+  --radius-pn-6: var(--pn-r-6);
 
   --shadow-float: var(--pn-shadow-float);
+  --shadow-modal: var(--pn-shadow-modal);
+  --shadow-media: var(--pn-media-ring);
   --ease-out: var(--pn-ease-out);
+  --ease-in: var(--pn-ease-in);
+  --ease-move: var(--pn-ease-move);
 }
 
 @layer base {
@@ -152,11 +238,118 @@
     outline-offset: 2px;
   }
 
+  /* Elements that draw their own focus indicator (the item list draws it on the active row). */
+  [data-focus-ring="none"]:focus-visible {
+    outline: none;
+  }
+
+  /* Inputs swap the ring for an accent border plus a soft ring. */
+  :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus-visible {
+    outline: none;
+    border-color: var(--pn-focus);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--pn-focus) 25%, transparent);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
   button {
     cursor: pointer;
   }
 
   button:disabled {
     cursor: default;
+  }
+}
+
+/* Motion follows the user's system setting: nothing slides, fades or spins for longer than a frame. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@layer components {
+  /* Floating layers (menus, tooltips, popovers): opacity + a slight scale from the trigger, 160ms in. */
+  .pn-float-in {
+    animation: pn-float-in 160ms var(--pn-ease-out);
+  }
+
+  /* Dialogs: the panel fades and settles; below 760px it slides up as a bottom sheet. */
+  .pn-dialog[open] {
+    animation: pn-dialog-in 200ms var(--pn-ease-out);
+  }
+  .pn-dialog[open]::backdrop {
+    animation: pn-fade-in 200ms var(--pn-ease-out);
+  }
+  @media (width < 47.5rem) {
+    .pn-dialog[data-sheet][open] {
+      animation: pn-sheet-in 220ms var(--pn-ease-out);
+    }
+  }
+
+  .pn-toast-in {
+    animation: pn-toast-in 160ms var(--pn-ease-out);
+  }
+
+  /* The item list draws keyboard focus on its active row, inset so content-visibility can't clip it. */
+  .pn-listbox:focus-visible [data-active] > .pn-row {
+    outline: 2px solid var(--pn-focus);
+    outline-offset: -2px;
+  }
+
+  .pn-skeleton {
+    animation: pn-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes pn-float-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes pn-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes pn-sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+@keyframes pn-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pn-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes pn-pulse {
+  50% {
+    opacity: 0.55;
   }
 }
