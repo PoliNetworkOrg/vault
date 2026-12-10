@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useEffect, useMemo, useState } from "react"
 
+import { errorMessage } from "@/lib/errors"
 import { getKeys } from "@/lib/session"
 import { type Vault, type VaultItem, cipherKey, ownerKey } from "@/lib/vault/decrypt"
 import { type CreatableType, type ItemDraft, decryptDraft, draftChanged, emptyDraft } from "@/lib/vault/draft"
@@ -107,7 +108,7 @@ export function useItemForm(target: FormTarget, vault: Vault) {
         setSave({ status: "conflict" })
       } else {
         console.error(error)
-        setSave({ status: "error", message: error instanceof Error ? error.message : "The item couldn't be saved." })
+        setSave({ status: "error", message: errorMessage(error, "save") })
       }
       return null
     }
@@ -124,7 +125,7 @@ export function useItemForm(target: FormTarget, vault: Vault) {
       setReloads((count) => count + 1)
     } catch (error) {
       console.error(error)
-      setSave({ status: "error", message: "Sync failed. Try again." })
+      setSave({ status: "error", message: errorMessage(error, "sync") })
     }
   }
 

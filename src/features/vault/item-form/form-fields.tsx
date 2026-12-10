@@ -1,5 +1,5 @@
-import { ArrowDown, ArrowUp, Eye, EyeOff, Lock, Plus, Trash2, WandSparkles } from "lucide-react"
-import { type ComponentProps, type ReactNode, type RefObject, useRef, useState } from "react"
+import { ArrowDown, ArrowUp, Dices, Lock, Plus, Trash2 } from "lucide-react"
+import { type ComponentProps, type ReactNode, type RefObject, useId, useRef, useState } from "react"
 
 import { Button, IconButton } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -11,6 +11,7 @@ import { type FieldDraft, type UriDraft, draftId } from "@/lib/vault/draft"
 import type { DraftErrors } from "@/lib/vault/validate"
 
 import { PasswordGenerator } from "./password-generator"
+import { StrengthMeter } from "./strength-meter"
 
 /**
  * Props every input in the item form shares: values typed into a vault never go to the browser's autofill history
@@ -21,9 +22,9 @@ export const privateInput = { autoComplete: "off", spellCheck: false, autoCapita
 /** A titled group of fields. */
 export function Section({ title, children }: { title?: string; children: ReactNode }) {
   return (
-    <fieldset className="flex min-w-0 flex-col gap-4">
-      {title && <legend className="mb-3 px-1 text-[13px] font-medium text-fg-muted">{title}</legend>}
-      <div className="flex flex-col gap-4 rounded-xl border bg-surface p-4">{children}</div>
+    <fieldset className="flex min-w-0 flex-col">
+      {title && <legend className="mb-2 px-1 text-sm font-semibold">{title}</legend>}
+      <div className="flex flex-col gap-4 rounded-pn-5 border bg-surface p-4">{children}</div>
     </fieldset>
   )
 }
@@ -38,65 +39,52 @@ function WithButtons({ children, buttons, row }: { children: ReactNode; buttons:
   )
 }
 
-/** A value that starts hidden, with a button to show it. */
-export function SecretField({ label, ...props }: Omit<ComponentProps<typeof TextField>, "type">) {
-  const [revealed, setRevealed] = useState(false)
-  return (
-    <WithButtons
-      buttons={
-        <IconButton
-          label={revealed ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
-          onClick={() => setRevealed(!revealed)}
-        >
-          {revealed ? <EyeOff /> : <Eye />}
-        </IconButton>
-      }
-    >
-      <TextField label={label} type={revealed ? "text" : "password"} {...privateInput} {...props} />
-    </WithButtons>
-  )
+/** A value that starts hidden, with a button inside the field to show it. */
+export function SecretField(props: Omit<ComponentProps<typeof TextField>, "type">) {
+  return <TextField type="password" revealable {...privateInput} {...props} />
 }
 
-/** The login password, with the generator. */
+/** The login password: shown on request, with the generator and a strength meter under it. */
 export function PasswordInput({
   value,
   onChange,
   error,
+  userInputs,
 }: {
   value: string
   onChange: (value: string) => void
   error?: string
+  /** The item's name, username and websites, which weaken a password that contains them. */
+  userInputs: string[]
 }) {
-  const [revealed, setRevealed] = useState(false)
   const [generating, setGenerating] = useState(false)
+  const meterId = useId()
   return (
-    <div className="flex flex-col gap-3">
-      <WithButtons
-        buttons={
-          <>
-            <IconButton label={revealed ? "Hide password" : "Show password"} onClick={() => setRevealed(!revealed)}>
-              {revealed ? <EyeOff /> : <Eye />}
-            </IconButton>
-            <IconButton
-              label="Generate a password"
-              aria-expanded={generating}
-              onClick={() => setGenerating(!generating)}
-            >
-              <WandSparkles />
-            </IconButton>
-          </>
+    <div className="flex flex-col gap-2">
+      <TextField
+        label="Password"
+        name="password"
+        type="password"
+        revealable
+        value={value}
+        error={error}
+        aria-describedby={value ? meterId : undefined}
+        onChange={(event) => onChange(event.target.value)}
+        inputClassName="font-mono"
+        trailing={
+          <IconButton
+            label="Generate a password"
+            size="sm"
+            aria-expanded={generating}
+            onClick={() => setGenerating(!generating)}
+            className="pointer-coarse:size-9"
+          >
+            <Dices />
+          </IconButton>
         }
-      >
-        <TextField
-          label="Password"
-          name="password"
-          type={revealed ? "text" : "password"}
-          value={value}
-          error={error}
-          onChange={(event) => onChange(event.target.value)}
-          {...privateInput}
-        />
-      </WithButtons>
+        {...privateInput}
+      />
+      <StrengthMeter id={meterId} password={value} userInputs={userInputs} />
       {generating && (
         <PasswordGenerator
           onClose={() => setGenerating(false)}
@@ -115,7 +103,7 @@ export function LockedField({ label }: { label: string }) {
   return (
     <div className="flex flex-col gap-1.5">
       <span className="text-[13px] font-medium">{label}</span>
-      <p className="flex h-10 items-center gap-2 rounded-lg border border-dashed px-3 text-fg-muted">
+      <p className="flex h-10 items-center gap-2 rounded-pn-3 border border-dashed border-line-strong px-3 text-fg-muted">
         <Lock aria-hidden className="size-4" /> Hidden by your organization
       </p>
     </div>
@@ -228,8 +216,9 @@ export function UriList({
       ))}
       <Button
         size="sm"
+        variant="ghost"
         data-add
-        className="self-start"
+        className="self-start px-2.5 text-accent hover:text-accent"
         onClick={() => onChange([...uris, { id: draftId(), value: "", source: null }])}
       >
         <Plus /> Add website
@@ -316,9 +305,7 @@ export function CustomFieldList({
         return (
           <div key={field.id} data-row className={cn("flex flex-col gap-3", index > 0 && "border-t pt-3")}>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-medium tracking-wide text-fg-subtle uppercase">
-                {fieldTypeLabels[field.type] ?? "Field"}
-              </span>
+              <span className="text-[13px] font-medium text-fg-muted">{fieldTypeLabels[field.type] ?? "Field"}</span>
               <div className="flex items-center">
                 {!locked && (
                   <RowButtons
@@ -348,7 +335,8 @@ export function CustomFieldList({
           { label: "Hidden", onSelect: () => add(FieldType.Hidden) },
           { label: "Checkbox", onSelect: () => add(FieldType.Boolean) },
         ]}
-        className="inline-flex h-8 items-center gap-2 rounded-lg border border-line-strong bg-surface px-3 text-[13px] font-medium hover:bg-hover [&_svg]:size-4"
+        tooltip={false}
+        className="inline-flex h-8 items-center gap-2 self-start rounded-pn-3 px-2.5 text-[13px] font-medium text-accent transition-colors duration-[120ms] hover:bg-hover pointer-coarse:h-11 [&_svg]:size-4"
       >
         <Plus aria-hidden /> Add field
       </MenuButton>
