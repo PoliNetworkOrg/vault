@@ -1,0 +1,34 @@
+import "./styles.css"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { RouterProvider } from "@tanstack/react-router"
+import { StrictMode } from "react"
+import { createRoot } from "react-dom/client"
+
+import { getStatus, subscribe } from "@/lib/session"
+
+import { createAppRouter } from "./router"
+
+const queryClient = new QueryClient()
+const router = createAppRouter(queryClient)
+
+// Decrypted data lives only while the vault is unlocked. On lock or sign-out the route guards first move the page to
+// the lock or sign-in screen, so the vault page unmounts instead of refetching, then the cache is dropped.
+subscribe(() => {
+  router
+    .invalidate()
+    .catch((error: unknown) => console.error(error))
+    .finally(() => {
+      if (getStatus() !== "unlocked") queryClient.clear()
+    })
+})
+
+const root = document.getElementById("root")
+if (!root) throw new Error("Missing #root")
+
+createRoot(root).render(
+  <StrictMode>
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  </StrictMode>
+)

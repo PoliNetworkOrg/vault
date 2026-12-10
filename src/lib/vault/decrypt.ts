@@ -1,0 +1,212 @@
+import { type Cipher, CipherType, type IdentityField, type SyncResponse, identityFields } from "@/lib/api/types"
+import { decryptBytes, decryptOptional, decryptString } from "@/lib/crypto/enc-string"
+import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
+import type { UnlockedKeys } from "@/lib/session"
+
+export interface VaultField {
+  name: string
+  value: string
+  type: number
+}
+
+export interface VaultItem {
+  id: string
+  type: CipherType
+  name: string
+  notes: string | null
+  favorite: boolean
+  folderId: string | null
+  organizationId: string | null
+  collectionIds: string[]
+  /** The item asks for the master password again before showing its secrets. */
+  reprompt: boolean
+  /** The organization lets this member see the password, not only use it. */
+  viewPassword: boolean
+  revisionDate: string
+  deletedDate: string | null
+  /** The item could not be decrypted; only its id and dates are meaningful. */
+  broken: boolean
+  login: { username: string | null; password: string | null; totp: string | null; uris: string[] } | null
+  card: {
+    cardholderName: string | null
+    brand: string | null
+    number: string | null
+    expMonth: string | null
+    expYear: string | null
+    code: string | null
+  } | null
+  identity: Partial<Record<IdentityField, string>> | null
+  sshKey: { privateKey: string | null; publicKey: string | null; fingerprint: string | null } | null
+  fields: VaultField[]
+}
+
+export interface Vault {
+  items: VaultItem[]
+  folders: { id: string; name: string }[]
+  organizations: { id: string; name: string }[]
+  collections: { id: string; organizationId: string; name: string }[]
+}
+
+const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
+
+async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Promise<VaultItem> {
+  // Items with their own key (cipher key encryption) store it encrypted with the owner's key.
+  const key = cipher.key ? await importSymmetricKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
+  const text = (value: string | null | undefined) => decryptOptional(value, key)
+
+  const [name, notes, login, card, identity, sshKey, fields] = await Promise.all([
+    decryptString(cipher.name, key),
+    text(cipher.notes),
+    cipher.login
+      ? Promise.all([
+          text(cipher.login.username),
+          text(cipher.login.password),
+          text(cipher.login.totp),
+          Promise.all((cipher.login.uris ?? []).map((entry) => text(entry.uri))),
+        ]).then(([username, password, totp, uris]) => ({
+          username,
+          password,
+          totp,
+          uris: uris.filter((uri): uri is string => Boolean(uri)),
+        }))
+      : null,
+    cipher.card
+      ? Promise.all([
+          text(cipher.card.cardholderName),
+          text(cipher.card.brand),
+          text(cipher.card.number),
+          text(cipher.card.expMonth),
+          text(cipher.card.expYear),
+          text(cipher.card.code),
+        ]).then(([cardholderName, brand, number, expMonth, expYear, code]) => ({
+          cardholderName,
+          brand,
+          number,
+          expMonth,
+          expYear,
+          code,
+        }))
+      : null,
+    cipher.identity
+      ? Promise.all(identityFields.map(async (field) => [field, await text(cipher.identity?.[field])] as const)).then(
+          (entries) =>
+            Object.fromEntries(entries.filter((entry): entry is [IdentityField, string] => Boolean(entry[1])))
+        )
+      : null,
+    cipher.sshKey
+      ? Promise.all([
+          text(cipher.sshKey.privateKey),
+          text(cipher.sshKey.publicKey),
+          text(cipher.sshKey.keyFingerprint),
+        ]).then(([privateKey, publicKey, fingerprint]) => ({ privateKey, publicKey, fingerprint }))
+      : null,
+    Promise.all(
+      (cipher.fields ?? []).map(async (field) => ({
+        name: (await text(field.name)) ?? "",
+        value: (await text(field.value)) ?? "",
+        type: field.type,
+      }))
+    ),
+  ])
+
+  return {
+    ...baseItem(cipher),
+    name,
+    notes,
+    login,
+    card,
+    identity,
+    sshKey,
+    fields,
+  }
+}
+
+function baseItem(cipher: Cipher): VaultItem {
+  return {
+    id: cipher.id,
+    type: cipher.type,
+    name: "",
+    notes: null,
+    favorite: cipher.favorite,
+    folderId: cipher.folderId,
+    organizationId: cipher.organizationId,
+    collectionIds: cipher.collectionIds ?? [],
+    reprompt: cipher.reprompt === 1,
+    viewPassword: cipher.viewPassword ?? true,
+    revisionDate: cipher.revisionDate,
+    deletedDate: cipher.deletedDate,
+    broken: false,
+    login: null,
+    card: null,
+    identity: null,
+    sshKey: null,
+    fields: [],
+  }
+}
+
+/** Decrypts a sync response. One item that fails to decrypt is marked `broken` instead of failing the whole vault. */
+export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys): Promise<Vault> {
+  const orgKeys = new Map<string, SymmetricKey>()
+  const organizations: Vault["organizations"] = []
+
+  await Promise.all(
+    sync.profile.organizations.map(async (organization) => {
+      organizations.push({ id: organization.id, name: organization.name })
+      if (!keys.privateKey) return
+      try {
+        orgKeys.set(organization.id, await importSymmetricKey(await keys.privateKey.decrypt(organization.key)))
+      } catch (error) {
+        console.error(error)
+      }
+    })
+  )
+
+  const [items, folders, collections] = await Promise.all([
+    Promise.all(
+      sync.ciphers.map(async (cipher) => {
+        const ownerKey = cipher.organizationId ? orgKeys.get(cipher.organizationId) : keys.userKey
+        try {
+          if (!ownerKey) throw new Error(`No key for organization ${cipher.organizationId}`)
+          return await decryptCipher(cipher, ownerKey)
+        } catch (error) {
+          console.error(error)
+          return { ...baseItem(cipher), name: "Item that could not be decrypted", broken: true }
+        }
+      })
+    ),
+    Promise.all(
+      sync.folders.map(async (folder) => ({
+        id: folder.id,
+        name: await decryptString(folder.name, keys.userKey).catch((error: unknown) => {
+          console.error(error)
+          return "Folder that could not be decrypted"
+        }),
+      }))
+    ),
+    Promise.all(
+      sync.collections.map(async (collection) => {
+        const key = orgKeys.get(collection.organizationId)
+        return {
+          id: collection.id,
+          organizationId: collection.organizationId,
+          name: key
+            ? await decryptString(collection.name, key).catch((error: unknown) => {
+                console.error(error)
+                return "Collection that could not be decrypted"
+              })
+            : "Collection that could not be decrypted",
+        }
+      })
+    ),
+  ])
+
+  const byName = <T extends { name: string }>(a: T, b: T) => collator.compare(a.name, b.name)
+  return {
+    items: items.sort(byName),
+    folders: folders.sort(byName),
+    organizations: organizations.sort(byName),
+    collections: collections.sort(byName),
+  }
+}
+
+export { CipherType }

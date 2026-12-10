@@ -1,0 +1,124 @@
+// Shapes of the Bitwarden client API responses this client reads, after `camelizeKeys`. Encrypted values are
+// EncStrings; everything not listed is ignored.
+
+export interface PreloginResponse {
+  kdf: number
+  kdfIterations: number
+  kdfMemory?: number | null
+  kdfParallelism?: number | null
+}
+
+export interface TokenResponse {
+  access_token: string
+  expires_in: number
+  refresh_token?: string
+  key: string
+  privateKey?: string | null
+  kdf: number
+  kdfIterations: number
+  kdfMemory?: number | null
+  kdfParallelism?: number | null
+}
+
+export interface TokenErrorResponse {
+  error?: string
+  error_description?: string
+  twoFactorProviders?: (number | string)[] | null
+  errorModel?: { message?: string } | null
+}
+
+export interface SyncResponse {
+  profile: Profile
+  folders: Folder[]
+  collections: Collection[]
+  ciphers: Cipher[]
+}
+
+export interface Profile {
+  id: string
+  name: string | null
+  email: string
+  key: string
+  privateKey: string | null
+  organizations: Organization[]
+}
+
+export interface Organization {
+  id: string
+  name: string
+  key: string
+  enabled?: boolean
+}
+
+export interface Folder {
+  id: string
+  name: string
+}
+
+export interface Collection {
+  id: string
+  organizationId: string
+  name: string
+}
+
+export const CipherType = { Login: 1, SecureNote: 2, Card: 3, Identity: 4, SshKey: 5 } as const
+export type CipherType = (typeof CipherType)[keyof typeof CipherType]
+
+export const FieldType = { Text: 0, Hidden: 1, Boolean: 2, Linked: 3 } as const
+
+export interface Cipher {
+  id: string
+  type: CipherType
+  organizationId: string | null
+  folderId: string | null
+  collectionIds?: string[] | null
+  name: string
+  notes: string | null
+  favorite: boolean
+  reprompt: number
+  key?: string | null
+  edit?: boolean
+  viewPassword?: boolean
+  revisionDate: string
+  deletedDate: string | null
+  login?: {
+    username: string | null
+    password: string | null
+    totp: string | null
+    uris?: { uri: string | null }[] | null
+  } | null
+  card?: {
+    cardholderName: string | null
+    brand: string | null
+    number: string | null
+    expMonth: string | null
+    expYear: string | null
+    code: string | null
+  } | null
+  identity?: Partial<Record<IdentityField, string | null>> | null
+  sshKey?: { privateKey: string | null; publicKey: string | null; keyFingerprint: string | null } | null
+  fields?: { name: string | null; value: string | null; type: number }[] | null
+}
+
+export const identityFields = [
+  "title",
+  "firstName",
+  "middleName",
+  "lastName",
+  "username",
+  "company",
+  "email",
+  "phone",
+  "address1",
+  "address2",
+  "address3",
+  "city",
+  "state",
+  "postalCode",
+  "country",
+  "ssn",
+  "passportNumber",
+  "licenseNumber",
+] as const
+
+export type IdentityField = (typeof identityFields)[number]

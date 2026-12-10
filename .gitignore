@@ -1,0 +1,8 @@
+node_modules
+dist
+.tanstack
+*.tsbuildinfo
+.DS_Store
+.env
+.env*.local
+*.pem

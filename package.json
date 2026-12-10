@@ -1,0 +1,44 @@
+{
+  "name": "vault",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview",
+    "test": "vp test run",
+    "typecheck": "tsc --noEmit",
+    "check": "vp check",
+    "check:fix": "vp check --fix",
+    "seed": "node scripts/seed.mjs",
+    "test:integration": "VAULT_TEST_SERVER=http://127.0.0.1:8099 VAULT_TEST_EMAIL=tester@example.org VAULT_TEST_PASSWORD=\"correct horse battery staple\" vp test run src/lib/integration.test.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@fontsource/dm-mono": "^5.3.1",
+    "@tanstack/react-query": "^5.100.0",
+    "@tanstack/react-router": "^1.171.0",
+    "hash-wasm": "^4.12.0",
+    "lucide-react": "^1.80.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.2",
+    "@tanstack/router-plugin": "^1.170.1",
+    "@types/node": "^24",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.1",
+    "tailwindcss": "^4.3.2",
+    "typescript": "^7.0.2",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.7"
+  },
+  "packageManager": "pnpm@10.8.1"
+}
