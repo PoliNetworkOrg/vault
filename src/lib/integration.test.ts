@@ -6,17 +6,29 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test"
 import type { SyncResponse } from "@/lib/api/types"
 import { decryptVault } from "@/lib/vault/decrypt"
 
-import { authedFetch, completeSignIn, getKeys, getStatus, lock, startSignIn, unlock, verifyPassword } from "./session"
+import {
+  authedFetch,
+  completeSignIn,
+  getKeys,
+  getStatus,
+  lock,
+  signOut,
+  startSignIn,
+  unlock,
+  verifyPassword,
+} from "./session"
 
 const server = process.env.VAULT_TEST_SERVER
 const email = process.env.VAULT_TEST_EMAIL ?? ""
 const password = process.env.VAULT_TEST_PASSWORD ?? ""
 
+const realFetch = globalThis.fetch
+// The client calls same-origin paths; point them at the test server.
+const serverFetch = (input: string, init?: RequestInit) => realFetch(new URL(input, server), init)
+
 describe.skipIf(!server)("against a Vaultwarden server", () => {
   beforeAll(() => {
-    const realFetch = globalThis.fetch
-    // The client calls same-origin paths; point them at the test server.
-    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => realFetch(new URL(input, server), init))
+    vi.stubGlobal("fetch", serverFetch)
     const stored = new Map<string, string>()
     vi.stubGlobal("sessionStorage", {
       getItem: (key: string) => stored.get(key) ?? null,
@@ -48,5 +60,36 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
   it("rejects a wrong password at sign-in", async () => {
     const attempt = await startSignIn(email, `${password}!`)
     await expect(completeSignIn(attempt)).rejects.toThrow()
+  })
+
+  it("doesn't restore a session signed out while its token was refreshing", async () => {
+    await completeSignIn(await startSignIn(email, password))
+
+    let refreshStarted!: () => void
+    const started = new Promise<void>((resolve) => (refreshStarted = resolve))
+    let releaseRefresh!: () => void
+    const gate = new Promise<void>((resolve) => (releaseRefresh = resolve))
+    let refused = false
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      // The first sync is refused, which forces a refresh; the refresh is held until the user has signed out.
+      if (input.startsWith("/api/sync") && !refused) {
+        refused = true
+        return new Response("", { status: 401 })
+      }
+      if (input === "/identity/connect/token") {
+        refreshStarted()
+        await gate
+      }
+      return serverFetch(input, init)
+    })
+
+    const sync = authedFetch("/api/sync?excludeDomains=true")
+    await started
+    signOut()
+    releaseRefresh()
+    await expect(sync).rejects.toThrow()
+    expect(getStatus()).toBe("signed-out")
+    expect(sessionStorage.getItem("session")).toBeNull()
+    vi.stubGlobal("fetch", serverFetch)
   })
 })

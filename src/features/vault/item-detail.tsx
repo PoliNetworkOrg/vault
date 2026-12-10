@@ -206,7 +206,10 @@ function CustomFields({ item }: { item: VaultItem }) {
   return (
     <Card title="Custom fields">
       {fields.map((field, index) =>
-        field.type === FieldType.Boolean ? (
+        field.type === FieldType.Hidden && !item.viewPassword ? (
+          // Like the password: the value never reaches the page.
+          <Field key={index} label={field.name || "Untitled"} value="Hidden by your organization" copy={false} />
+        ) : field.type === FieldType.Boolean ? (
           <Field
             key={index}
             label={field.name || "Untitled"}
@@ -218,8 +221,7 @@ function CustomFields({ item }: { item: VaultItem }) {
             key={index}
             label={field.name || "Untitled"}
             value={field.value}
-            secret={field.type === FieldType.Hidden && item.viewPassword}
-            copy={field.type !== FieldType.Hidden || item.viewPassword}
+            secret={field.type === FieldType.Hidden}
           />
         )
       )}

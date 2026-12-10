@@ -1,6 +1,6 @@
 import { Link, getRouteApi } from "@tanstack/react-router"
 import { RefreshCw, Search, Star } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef } from "react"
 
 import { IconButton } from "@/components/ui/button"
 import { cn } from "@/lib/cn"
@@ -17,18 +17,26 @@ interface ItemListProps {
   items: VaultItem[]
   filter: VaultFilter
   query: string
+  onQueryChange: (query: string) => void
   selectedId: string | undefined
   syncing: boolean
   onSync: () => void
   className?: string
 }
 
-export function ItemList({ vault, items, filter, query, selectedId, syncing, onSync, className }: ItemListProps) {
+export function ItemList({
+  vault,
+  items,
+  filter,
+  query,
+  onQueryChange,
+  selectedId,
+  syncing,
+  onSync,
+  className,
+}: ItemListProps) {
   const navigate = route.useNavigate()
   const searchRef = useRef<HTMLInputElement>(null)
-  // The field keeps its own value so typing never waits on navigation; the URL follows it, and back/forward lead it.
-  const [search, setSearchValue] = useState(query)
-  useEffect(() => setSearchValue(query), [query])
 
   // `/` focuses the search from anywhere outside a text field.
   useEffect(() => {
@@ -42,7 +50,7 @@ export function ItemList({ vault, items, filter, query, selectedId, syncing, onS
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [])
 
-  const setSearch = (patch: { q?: string; filter?: VaultFilter; item?: undefined }) => {
+  const setSearch = (patch: { filter?: VaultFilter; item?: undefined }) => {
     const filterPatch = patch.filter === "all" ? { filter: undefined } : {}
     navigate({ search: (prev) => ({ ...prev, ...patch, ...filterPatch }), replace: true }).catch((error: unknown) =>
       console.error(error)
@@ -62,16 +70,13 @@ export function ItemList({ vault, items, filter, query, selectedId, syncing, onS
             <input
               ref={searchRef}
               type="search"
-              value={search}
+              value={query}
               placeholder="Search"
               autoComplete="off"
               spellCheck={false}
-              onChange={(event) => {
-                setSearchValue(event.target.value)
-                setSearch({ q: event.target.value || undefined })
-              }}
+              onChange={(event) => onQueryChange(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && query) setSearch({ q: undefined })
+                if (event.key === "Escape" && query) onQueryChange("")
               }}
               className="h-10 w-full rounded-lg border border-line-strong bg-surface pr-9 pl-9 text-base text-fg placeholder:text-fg-subtle shell:text-sm [&::-webkit-search-cancel-button]:hidden"
             />

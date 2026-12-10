@@ -36,7 +36,7 @@ export function base32ToBytes(input: string): Bytes {
   let index = 0
   for (const char of clean) {
     const value = BASE32_ALPHABET.indexOf(char)
-    if (value === -1) throw new Error(`Invalid base32 character "${char}"`)
+    if (value === -1) throw new Error("Invalid base32")
     buffer = (buffer << 5) | value
     bits += 5
     if (bits >= 8) {

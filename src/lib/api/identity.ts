@@ -1,4 +1,4 @@
-import { type KdfConfig, KdfType } from "@/lib/crypto/kdf"
+import { type KdfConfig, KdfType, WeakKdfError } from "@/lib/crypto/kdf"
 
 import { apiFetch } from "./client"
 import type { PreloginResponse, TokenResponse } from "./types"
@@ -50,7 +50,8 @@ export function kdfFromResponse(response: PreloginResponse): KdfConfig {
       parallelism: response.kdfParallelism ?? 0,
     }
   }
-  return { type: KdfType.Pbkdf2, iterations: response.kdfIterations }
+  if (response.kdf === KdfType.Pbkdf2) return { type: KdfType.Pbkdf2, iterations: response.kdfIterations }
+  throw new WeakKdfError("The server asked for an unknown key derivation function")
 }
 
 export interface TwoFactorInput {

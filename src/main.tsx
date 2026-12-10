@@ -18,7 +18,10 @@ subscribe(() => {
     .invalidate()
     .catch((error: unknown) => console.error(error))
     .finally(() => {
-      if (getStatus() !== "unlocked") queryClient.clear()
+      if (getStatus() !== "unlocked") {
+        queryClient.clear()
+        router.clearCache()
+      }
     })
 })
 

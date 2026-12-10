@@ -8,26 +8,33 @@ export type KdfConfig =
   | { type: typeof KdfType.Argon2id; iterations: number; memory: number; parallelism: number }
 
 /**
- * The weakest settings accepted from the server, the same floor Bitwarden's clients use. The KDF parameters come from
- * the server before sign-in, so without a floor a malicious server could ask for a cheap hash of the master password.
+ * The range of settings accepted from the server. The KDF parameters come from the server before sign-in, so a
+ * malicious server could ask for a cheap hash of the master password (the floor) or hang the tab (the ceiling).
+ * The PBKDF2 floor is Bitwarden's default before 2023, above the 5,000 its clients still accept, so only accounts
+ * that never raised their settings since 2018 are refused. The ceilings are Bitwarden's.
  */
-const MIN_PBKDF2_ITERATIONS = 5000
-const MIN_ARGON2_ITERATIONS = 2
-const MIN_ARGON2_MEMORY_MIB = 16
+const PBKDF2_ITERATIONS = { min: 100_000, max: 2_000_000 }
+const ARGON2_ITERATIONS = { min: 2, max: 10 }
+const ARGON2_MEMORY_MIB = { min: 16, max: 1024 }
+const ARGON2_PARALLELISM = { min: 1, max: 16 }
 
 export class WeakKdfError extends Error {}
 
+function within(value: number, range: { min: number; max: number }): boolean {
+  return Number.isInteger(value) && value >= range.min && value <= range.max
+}
+
 export function assertKdfStrength(kdf: KdfConfig): void {
-  if (kdf.type === KdfType.Pbkdf2 && kdf.iterations >= MIN_PBKDF2_ITERATIONS) return
+  if (kdf.type === KdfType.Pbkdf2 && within(kdf.iterations, PBKDF2_ITERATIONS)) return
   if (
     kdf.type === KdfType.Argon2id &&
-    kdf.iterations >= MIN_ARGON2_ITERATIONS &&
-    kdf.memory >= MIN_ARGON2_MEMORY_MIB &&
-    kdf.parallelism >= 1
+    within(kdf.iterations, ARGON2_ITERATIONS) &&
+    within(kdf.memory, ARGON2_MEMORY_MIB) &&
+    within(kdf.parallelism, ARGON2_PARALLELISM)
   ) {
     return
   }
-  throw new WeakKdfError("The server asked for key derivation settings below the accepted minimum")
+  throw new WeakKdfError("The server asked for key derivation settings outside the accepted range")
 }
 
 export function normalizeEmail(email: string): string {

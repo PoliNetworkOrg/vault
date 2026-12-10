@@ -53,6 +53,7 @@ function writeStorage(session: StoredSession | null): void {
 }
 
 let stored = readStorage()
+let refreshing: Promise<string> | null = null
 let keys: UnlockedKeys | null = null
 const listeners = new Set<() => void>()
 
@@ -122,6 +123,7 @@ export function lock(): void {
 }
 
 export function signOut(): void {
+  refreshing = null
   stored = null
   keys = null
   writeStorage(null)
@@ -182,13 +184,13 @@ export async function completeSignIn(attempt: SignInAttempt, twoFactor?: TwoFact
   return { status: "signed-in" }
 }
 
-let refreshing: Promise<string> | null = null
-
 async function refreshAccessToken(): Promise<string> {
   const session = stored
   if (!session) throw new Error("Not signed in")
   try {
     const token = await refreshGrant(session.refreshToken)
+    // Signed out, or signed in again, while the refresh was in flight: its tokens belong to a session that is over.
+    if (stored !== session) throw new Error("Signed out during the token refresh")
     stored = {
       ...session,
       accessToken: token.access_token,
@@ -199,7 +201,7 @@ async function refreshAccessToken(): Promise<string> {
     return stored.accessToken
   } catch (error) {
     // A refused refresh token means the session is over (revoked, expired, password changed elsewhere).
-    if (error instanceof ApiError && (error.status === 400 || error.status === 401)) signOut()
+    if (stored === session && error instanceof ApiError && (error.status === 400 || error.status === 401)) signOut()
     throw error
   }
 }

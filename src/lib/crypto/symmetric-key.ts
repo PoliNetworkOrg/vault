@@ -20,6 +20,12 @@ export async function importSymmetricKey(raw: Bytes): Promise<SymmetricKey> {
   throw new Error(`Unsupported symmetric key length: ${raw.length} bytes`)
 }
 
+/** For keys that must have a MAC key: cipher keys and organization keys are always 64 bytes. */
+export async function importAuthenticatedKey(raw: Bytes): Promise<SymmetricKey> {
+  if (raw.length !== 64) throw new Error(`Expected a 64-byte key, got ${raw.length} bytes`)
+  return importSymmetricKey(raw)
+}
+
 export function importAesKey(raw: Bytes): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", raw, { name: "AES-CBC" }, false, ["decrypt", "encrypt"])
 }

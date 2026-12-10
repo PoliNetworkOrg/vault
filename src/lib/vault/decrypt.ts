@@ -1,6 +1,6 @@
 import { type Cipher, CipherType, type IdentityField, type SyncResponse, identityFields } from "@/lib/api/types"
 import { decryptBytes, decryptOptional, decryptString } from "@/lib/crypto/enc-string"
-import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
+import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import type { UnlockedKeys } from "@/lib/session"
 
 export interface VaultField {
@@ -51,7 +51,7 @@ const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: tr
 
 async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Promise<VaultItem> {
   // Items with their own key (cipher key encryption) store it encrypted with the owner's key.
-  const key = cipher.key ? await importSymmetricKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
+  const key = cipher.key ? await importAuthenticatedKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
   const text = (value: string | null | undefined) => decryptOptional(value, key)
 
   const [name, notes, login, card, identity, sshKey, fields] = await Promise.all([
@@ -154,7 +154,7 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys): Prom
       organizations.push({ id: organization.id, name: organization.name })
       if (!keys.privateKey) return
       try {
-        orgKeys.set(organization.id, await importSymmetricKey(await keys.privateKey.decrypt(organization.key)))
+        orgKeys.set(organization.id, await importAuthenticatedKey(await keys.privateKey.decrypt(organization.key)))
       } catch (error) {
         console.error(error)
       }

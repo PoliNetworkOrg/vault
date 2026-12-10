@@ -7,7 +7,6 @@ import { type VaultFilter, parseFilter } from "@/lib/vault/filter"
 import { vaultQuery } from "@/lib/vault/query"
 
 export interface VaultSearch {
-  q?: string
   filter?: VaultFilter
   item?: string
 }
@@ -16,13 +15,17 @@ export const Route = createFileRoute("/vault")({
   validateSearch: (search: Record<string, unknown>): VaultSearch => {
     const filter = parseFilter(search.filter)
     return {
-      q: typeof search.q === "string" && search.q ? search.q : undefined,
       filter: filter === "all" ? undefined : filter,
       item: typeof search.item === "string" && search.item ? search.item : undefined,
     }
   },
   beforeLoad: () => requireStatus("unlocked"),
-  loader: ({ context }) => context.queryClient.ensureQueryData(vaultQuery),
+  // Returns nothing on purpose: loader data stays in the router's match cache after leaving the page, where the
+  // query cache's clearing on lock wouldn't reach it. The page reads the vault from the query cache instead.
+  loader: async ({ context }) => {
+    await context.queryClient.ensureQueryData(vaultQuery)
+  },
+  gcTime: 0,
   pendingComponent: () => (
     <main className="grid min-h-dvh place-items-center">
       <p className="flex items-center gap-2 text-fg-muted">

@@ -28,8 +28,13 @@ export function parseTotp(value: string): TotpConfig {
   }
 
   if (/^otpauth:\/\//i.test(input)) {
-    const url = new URL(input)
-    const params = url.searchParams
+    let params: URLSearchParams
+    try {
+      params = new URL(input).searchParams
+    } catch {
+      // Some engines quote the whole URI, secret included, in their parse error.
+      throw new Error("Invalid otpauth URI")
+    }
     const secret = params.get("secret")
     if (!secret) throw new Error("The otpauth URI has no secret")
     const algorithm = ({ SHA1: "SHA-1", SHA256: "SHA-256", SHA512: "SHA-512" } as const)[

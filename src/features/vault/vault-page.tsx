@@ -1,6 +1,6 @@
 import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
-import { useDeferredValue, useEffect, useMemo } from "react"
+import { useDeferredValue, useEffect, useMemo, useState } from "react"
 
 import { cn } from "@/lib/cn"
 import { lock } from "@/lib/session"
@@ -16,18 +16,29 @@ const route = getRouteApi("/vault")
 /** Locks the vault after this long without a key press, click or touch. */
 const IDLE_LOCK_MS = 15 * 60 * 1000
 
+/**
+ * Compares wall-clock time rather than waiting on one long timer: timers pause while the computer sleeps, so a laptop
+ * closed with the vault open must lock as soon as it wakes, not 15 minutes of awake time later.
+ */
 function useIdleLock() {
   useEffect(() => {
-    let timeout = setTimeout(lock, IDLE_LOCK_MS)
-    const reset = () => {
-      clearTimeout(timeout)
-      timeout = setTimeout(lock, IDLE_LOCK_MS)
+    let lastActivity = Date.now()
+    const activity = () => {
+      lastActivity = Date.now()
     }
+    const check = () => {
+      if (Date.now() - lastActivity >= IDLE_LOCK_MS) lock()
+    }
+    const interval = setInterval(check, 10_000)
     const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const
-    for (const event of events) window.addEventListener(event, reset, { passive: true })
+    for (const event of events) window.addEventListener(event, activity, { passive: true })
+    document.addEventListener("visibilitychange", check)
+    window.addEventListener("focus", check)
     return () => {
-      clearTimeout(timeout)
-      for (const event of events) window.removeEventListener(event, reset)
+      clearInterval(interval)
+      for (const event of events) window.removeEventListener(event, activity)
+      document.removeEventListener("visibilitychange", check)
+      window.removeEventListener("focus", check)
     }
   }, [])
 }
@@ -36,8 +47,10 @@ export function VaultPage() {
   useIdleLock()
   const { data: vault, isFetching, error, refetch } = useSuspenseQuery(vaultQuery)
   const queryClient = useQueryClient()
-  const { q = "", filter = "all", item: selectedId } = route.useSearch()
-  const query = useDeferredValue(q)
+  const { filter = "all", item: selectedId } = route.useSearch()
+  // Kept out of the URL, so searches don't land in the browser's history; gone when the vault locks.
+  const [search, setSearch] = useState("")
+  const query = useDeferredValue(search)
 
   const items = useMemo(
     () => vault.items.filter((item) => matchesFilter(item, filter) && matchesQuery(item, query)),
@@ -67,7 +80,8 @@ export function VaultPage() {
             vault={vault}
             items={items}
             filter={filter}
-            query={q}
+            query={search}
+            onQueryChange={setSearch}
             selectedId={selected?.id}
             syncing={isFetching}
             onSync={sync}

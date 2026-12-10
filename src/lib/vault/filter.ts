@@ -51,11 +51,48 @@ function hostOf(uri: string): string | null {
   }
 }
 
-/** The host of a login's first web address, for its icon. App URIs (`androidapp://`) have none. */
+/** The host of a login's first web address, for the list's subtitle. App URIs (`androidapp://`) have none. */
 export function primaryHost(item: VaultItem): string | null {
   const uri = item.login?.uris[0]
   if (!uri || (uri.includes("://") && !/^https?:\/\//i.test(uri))) return null
   return hostOf(uri)
+}
+
+/** A registrable-looking domain name: dotted labels ending in an alphabetic TLD, so never an IP or a single word. */
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
+
+/** Every other decrypted value of the item, to check the website against. */
+function otherValues(item: VaultItem): string[] {
+  return [
+    item.notes,
+    item.login?.username,
+    item.login?.password,
+    item.login?.totp,
+    ...Object.values(item.card ?? {}),
+    ...Object.values(item.identity ?? {}),
+    ...Object.values(item.sshKey ?? {}),
+    ...item.fields.map((field) => field.value),
+  ].filter((value): value is string => Boolean(value))
+}
+
+/**
+ * The host to ask Vaultwarden's icon service for, or null. The request discloses the host to the server, and
+ * EncStrings are not bound to the field they belong to: a malicious server could copy an item's encrypted password
+ * into its website and read it back from the icon request. So only an unambiguous domain qualifies, and never one
+ * that matches another value of the same item.
+ */
+export function iconHost(item: VaultItem): string | null {
+  const uri = item.login?.uris[0]?.trim()
+  if (!uri || /\s/.test(uri)) return null
+  if (uri.includes("://") && !/^https?:\/\//i.test(uri)) return null
+  const host = hostOf(uri)
+  if (!host || !DOMAIN.test(host)) return null
+  const lowerUri = uri.toLowerCase()
+  const leaks = otherValues(item).some((value) => {
+    const lower = value.trim().toLowerCase()
+    return lower === lowerUri || lower === host || lower.includes(host)
+  })
+  return leaks ? null : host
 }
 
 /** Every word of the query must appear in the name, username, a website, the card brand or the identity's name. */

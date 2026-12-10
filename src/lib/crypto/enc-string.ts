@@ -24,7 +24,8 @@ export class DecryptionError extends Error {}
 export function parseEncString(value: string): ParsedEncString {
   const dot = value.indexOf(".")
   if (dot === -1) throw new DecryptionError("Not an EncString")
-  const type = Number(value.slice(0, dot))
+  const head = value.slice(0, dot)
+  const type = /^\d+$/.test(head) ? Number(head) : Number.NaN
   const parts = value.slice(dot + 1).split("|")
 
   switch (type) {
