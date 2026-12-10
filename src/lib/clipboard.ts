@@ -58,6 +58,22 @@ let generation = 0
 let attempt: Promise<void> | null = null
 let readPermission: Promise<PermissionStatus | null> | null = null
 const listeners = new Set<() => void>()
+/** Listeners to the pending clear (a copy scheduled one, it was cleared or replaced), for the UI's countdown. */
+const pendingListeners = new Set<() => void>()
+
+function notifyPending(): void {
+  for (const listener of pendingListeners) listener()
+}
+
+/** When the value on the clipboard is due to be cleared (wall-clock ms), or null when nothing is waiting. */
+export function getPendingClearDueAt(): number | null {
+  return pending?.dueAt ?? null
+}
+
+export function subscribePendingClear(listener: () => void): () => void {
+  pendingListeners.add(listener)
+  return () => pendingListeners.delete(listener)
+}
 
 export function getClearDelay(): ClearDelay {
   return clearDelay
@@ -102,6 +118,7 @@ export async function copyToClipboard(value: string): Promise<ClearDelay> {
   const now = Date.now()
   pending = { value, copiedAt: now, dueAt: now + delay * 1000, timer: setTimeout(retryIfDue, delay * 1000) }
   watch(true)
+  notifyPending()
   // Asked now so the answer is ready when the clear is due. Querying a permission never prompts.
   readPermission ??= queryReadPermission()
   return delay
@@ -119,6 +136,7 @@ function schedule(entry: Pending, dueAt: number): void {
   clearTimeout(entry.timer)
   entry.dueAt = dueAt
   entry.timer = setTimeout(retryIfDue, Math.max(0, dueAt - Date.now()))
+  notifyPending()
 }
 
 function settle(): void {
@@ -126,6 +144,7 @@ function settle(): void {
   clearTimeout(pending.timer)
   pending = null
   watch(false)
+  notifyPending()
 }
 
 /**
