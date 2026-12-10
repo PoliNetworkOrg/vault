@@ -41,6 +41,9 @@ function login(uri: string, extra: Partial<VaultItem> = {}): VaultItem {
     collectionIds: [],
     reprompt: false,
     viewPassword: true,
+    canEdit: true,
+    canDelete: true,
+    canRestore: true,
     revisionDate: "2026-12-01T10:00:00Z",
     deletedDate: null,
     broken: false,
@@ -49,6 +52,18 @@ function login(uri: string, extra: Partial<VaultItem> = {}): VaultItem {
     identity: null,
     sshKey: null,
     fields: [],
+    encrypted: {
+      id: "item",
+      type: CipherType.Login,
+      organizationId: null,
+      folderId: null,
+      name: "",
+      notes: null,
+      favorite: false,
+      reprompt: 0,
+      revisionDate: "2026-12-01T10:00:00Z",
+      deletedDate: null,
+    },
     ...extra,
   }
 }
