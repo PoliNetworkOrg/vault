@@ -2,6 +2,10 @@ import type { ReactNode } from "react"
 
 import logoUrl from "@/assets/logo.png"
 
+/**
+ * Sign-in and unlock: one 400px card, pinned at a fixed distance from the top rather than centred, so it doesn't jump
+ * when an error appears under a field.
+ */
 export function AuthLayout({
   title,
   description,
@@ -12,16 +16,16 @@ export function AuthLayout({
   children: ReactNode
 }) {
   return (
-    <main className="grid min-h-dvh place-items-center bg-bg px-4 py-10">
-      <div className="flex w-full max-w-[400px] flex-col gap-6">
+    <main className="flex min-h-dvh justify-center bg-bg px-4 pt-[max(2rem,8vh)] pb-10 shell:pt-[max(3rem,12vh)]">
+      <div className="flex h-fit w-full max-w-[400px] flex-col gap-6">
         <div className="flex items-center gap-3">
-          <img src={logoUrl} alt="" width={40} height={40} className="size-10 rounded-lg" />
+          <img src={logoUrl} alt="" width={40} height={40} className="size-10 rounded-pn-4" />
           <span className="text-[15px] font-semibold">PoliNetwork Vault</span>
         </div>
-        <section className="flex flex-col gap-6 rounded-xl border bg-surface p-6 shell:p-8">
+        <section className="flex flex-col gap-6 rounded-pn-6 border bg-surface p-6 shell:p-8">
           <header className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold">{title}</h1>
-            <p className="text-fg-muted">{description}</p>
+            <h1 className="text-[22px] font-semibold shell:text-2xl">{title}</h1>
+            <div className="text-fg-muted">{description}</div>
           </header>
           {children}
         </section>
@@ -30,15 +34,10 @@ export function AuthLayout({
   )
 }
 
-export function FormError({ message }: { message: string | null }) {
-  if (!message) return null
-  return (
-    <p role="alert" className="rounded-lg bg-danger-bg px-3 py-2 text-[13px] text-danger">
-      {message}
-    </p>
-  )
-}
-
-export function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : "Something went wrong. Try again."
+/** After a refused submit: the wrong value is selected, so typing replaces it. */
+export function selectField(input: HTMLInputElement | null) {
+  requestAnimationFrame(() => {
+    input?.focus()
+    input?.select()
+  })
 }
