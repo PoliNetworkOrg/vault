@@ -91,10 +91,16 @@ export function FieldRow({
   kind = "text",
   format,
   href,
+  actions,
+  name,
 }: {
   label: string
+  /** What the value is called in Copy and Show, and in the copy toast, when the label says more ("Password · …"). */
+  name?: string
   value: string | null | undefined
   kind?: FieldKind
+  /** More buttons after the row's own (Restore in the password history). */
+  actions?: ReactNode
   /** How to show a revealed value (card numbers in groups of four); the copy is always the raw value. */
   format?: (value: string) => string
   /** For websites: a safe link to open, or null when the value isn't one. */
@@ -108,12 +114,12 @@ export function FieldRow({
   const secret = kind === "secret"
   const hidden = secret && !revealed
   const shown = format ? format(value) : value
-  const copyLabel = label.toLowerCase()
+  const copyLabel = (name ?? label).toLowerCase()
 
   const copyIcon = (always: boolean) => (
     <IconButton
       label={`Copy ${copyLabel}`}
-      onClick={() => copy(value, label)}
+      onClick={() => copy(value, name ?? label)}
       // The value itself is the keyboard's copy button; this one is for the pointer, unless the value isn't a button.
       tabIndex={always ? undefined : -1}
       aria-hidden={always ? undefined : true}
@@ -137,7 +143,7 @@ export function FieldRow({
               type="button"
               data-field-value
               aria-label={hidden ? `Copy ${copyLabel}` : `Copy ${copyLabel}: ${shown}`}
-              onClick={() => copy(value, label)}
+              onClick={() => copy(value, name ?? label)}
               className={cn(valueButton, (kind === "mono" || secret) && "font-mono", hidden && "tracking-[0.15em]")}
             >
               {hidden ? MASK : secret ? <SecretText value={shown} /> : shown}
@@ -164,6 +170,7 @@ export function FieldRow({
           </a>
         )}
         {copyIcon(kind === "multiline")}
+        {actions}
       </div>
     </div>
   )

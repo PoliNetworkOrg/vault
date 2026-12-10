@@ -1,3 +1,5 @@
+import * as nodeCrypto from "node:crypto"
+
 // Signs in to a real Vaultwarden server and decrypts the vault, through the same code the pages use. Opt-in:
 //   VAULT_TEST_SERVER=http://127.0.0.1:8099 VAULT_TEST_EMAIL=… VAULT_TEST_PASSWORD=… pnpm test
 // Use a test account on a disposable server, never a real one.
@@ -5,9 +7,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test"
 
 import { ApiError } from "@/lib/api/client"
 import { type Cipher, CipherType, FieldType, type SyncResponse } from "@/lib/api/types"
-import { encryptString } from "@/lib/crypto/enc-string"
+import { decryptBytes, decryptString, encryptString } from "@/lib/crypto/enc-string"
 import { type Vault, cipherKey, decryptVault, ownerKey } from "@/lib/vault/decrypt"
 import { decryptDraft, draftId, emptyDraft } from "@/lib/vault/draft"
+import { HISTORY_FILE_NAME } from "@/lib/vault/history"
 import {
   ConflictError,
   createItem,
@@ -17,6 +20,7 @@ import {
   updateItem,
 } from "@/lib/vault/mutations"
 import { buildCipherRequest } from "@/lib/vault/payload"
+import { loadItemHistory, restoreVersion } from "@/lib/vault/restore"
 
 import {
   authedFetch,
@@ -124,7 +128,10 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
     })
     afterAll(async () => {
       // Some are already gone (the trash test deletes its own item); the server answers 400 for those.
-      for (const id of created) await deleteItemPermanently({ id }).catch(() => undefined)
+      for (const id of created) {
+        await trashItem({ id }).catch(() => undefined)
+        await deleteItemPermanently({ id, deletedDate: "trashed" }).catch(() => undefined)
+      }
     })
 
     it("creates, edits and reads back an item through a sync", async () => {
@@ -230,6 +237,10 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
       vault = await sync()
       expect(find(vault, cipher.id).deletedDate).toBeNull()
 
+      // Deleting forever is only for items in the trash.
+      await expect(deleteItemPermanently(find(vault, cipher.id))).rejects.toThrow(/trash/)
+      await trashItem(find(vault, cipher.id))
+      vault = await sync()
       await deleteItemPermanently(find(vault, cipher.id))
       vault = await sync()
       expect(vault.items.some((item) => item.id === cipher.id)).toBe(false)
@@ -292,6 +303,133 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
       expect(after.passwordHistory).toEqual(seeded.passwordHistory)
       expect(after.login?.password).toBe(seeded.login?.password)
       expect(after.name).not.toBe(seeded.name)
+    })
+
+    describe("version history", () => {
+      const editPassword = async (id: string, password: string) => {
+        const vault = await sync()
+        const original = await draftOf(vault, id)
+        return updateItem(
+          find(vault, id),
+          original,
+          { ...structuredClone(original), login: { ...original.login, password } },
+          vault
+        )
+      }
+      const versionsOf = async (id: string) => {
+        const vault = await sync()
+        return loadItemHistory(find(vault, id), vault)
+      }
+
+      it("keeps the state before each edit in one encrypted attachment that other clients can open", async () => {
+        const vault = await sync()
+        const draft = emptyDraft(CipherType.Login)
+        draft.name = "History login"
+        draft.login.password = "v1"
+        const cipher = await createItem(draft, vault)
+        created.push(cipher.id)
+
+        expect((await editPassword(cipher.id, "v2")).history).toBe("saved")
+        expect((await editPassword(cipher.id, "v3")).history).toBe("saved")
+
+        const stored = await raw(cipher.id)
+        expect(stored.attachments).toHaveLength(1)
+        const history = await versionsOf(cipher.id)
+        expect(history.versions.map((version) => version.snapshot.login?.password)).toEqual(["v2", "v1"])
+        expect(history.versions[0]?.author).toEqual({ id: vault.userId, email })
+        expect(history.passwordHistory.map((entry) => entry.value)).toEqual(["v2", "v1"])
+
+        // Decrypted the way a Bitwarden client does it, with Node's crypto: attachment key and name under the item's
+        // key, contents under the attachment key, [type][iv][mac][data].
+        const keyBytes = Buffer.from(await decryptBytes(stored.attachments![0]!.key!, getKeys().userKey))
+        const attachment = stored.attachments![0]!
+        expect(await decryptString(attachment.fileName, getKeys().userKey)).toBe(HISTORY_FILE_NAME)
+        const meta = await authedFetch<{ url: string }>(`/api/ciphers/${cipher.id}/attachment/${attachment.id}`)
+        const bytes = Buffer.from(
+          await (await serverFetch(new URL(meta.url).pathname + new URL(meta.url).search)).arrayBuffer()
+        )
+        expect(bytes[0]).toBe(2)
+        const mac = nodeCrypto
+          .createHmac("sha256", keyBytes.subarray(32))
+          .update(bytes.subarray(1, 17))
+          .update(bytes.subarray(49))
+          .digest()
+        expect(mac.equals(bytes.subarray(17, 49))).toBe(true)
+        const decipher = nodeCrypto.createDecipheriv("aes-256-cbc", keyBytes.subarray(0, 32), bytes.subarray(1, 17))
+        const json = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(49)), decipher.final()]).toString("utf8"))
+        expect(json).toMatchObject({ format: "pnvault.version-history", version: 1, itemId: cipher.id })
+      })
+
+      it("leaves no version behind when the server refuses the edit", async () => {
+        const vault = await sync()
+        const cipher = await createItem({ ...emptyDraft(CipherType.Login), name: "Refused edit" }, vault)
+        created.push(cipher.id)
+        await editPassword(cipher.id, "v1")
+        const before = (await raw(cipher.id)).attachments?.map((attachment) => attachment.id)
+
+        vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+          init?.method === "PUT" && input === `/api/ciphers/${cipher.id}`
+            ? Promise.resolve(new Response(JSON.stringify({ message: "Refused for the test" }), { status: 400 }))
+            : serverFetch(input, init)
+        )
+        try {
+          await expect(editPassword(cipher.id, "v2")).rejects.toBeInstanceOf(ApiError)
+        } finally {
+          vi.stubGlobal("fetch", serverFetch)
+        }
+        expect((await raw(cipher.id)).attachments?.map((attachment) => attachment.id)).toEqual(before)
+        expect((await versionsOf(cipher.id)).versions.map((version) => version.snapshot.login?.password)).toEqual([""])
+      })
+
+      it("survives an edit by another client, the trash and a restore, and restores a version", async () => {
+        let vault = await sync()
+        const cipher = await createItem(
+          { ...emptyDraft(CipherType.SecureNote), name: "Moving note", notes: "v1" },
+          vault
+        )
+        created.push(cipher.id)
+        vault = await sync()
+        const original = await draftOf(vault, cipher.id)
+        await updateItem(find(vault, cipher.id), original, { ...original, notes: "v2" }, vault)
+
+        // Another client saves the item as it received it, as stock Bitwarden clients do (attachments aren't sent).
+        const current = await raw(cipher.id)
+        const { attachments: _attachments, ...rest } = current
+        await authedFetch(`/api/ciphers/${cipher.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...rest,
+            notes: await encryptString("v3 from another app", getKeys().userKey),
+            encryptedFor: vault.userId,
+            lastKnownRevisionDate: current.revisionDate,
+          }),
+        })
+        expect((await raw(cipher.id)).attachments).toHaveLength(1)
+
+        await trashItem({ id: cipher.id })
+        expect((await raw(cipher.id)).attachments).toHaveLength(1)
+        await restoreItem({ id: cipher.id })
+
+        const history = await versionsOf(cipher.id)
+        expect(history.versions.map((version) => version.snapshot.notes)).toEqual(["v1"])
+        vault = await sync()
+        await restoreVersion(find(vault, cipher.id), vault, history.versions[0]!.snapshot)
+        vault = await sync()
+        expect(find(vault, cipher.id).notes).toBe("v1")
+        expect((await versionsOf(cipher.id)).versions.map((version) => version.snapshot.notes)).toEqual([
+          "v3 from another app",
+          "v1",
+        ])
+      }, 15_000)
+
+      it("refuses to delete an item that isn't in the trash", async () => {
+        const vault = await sync()
+        const cipher = await createItem({ ...emptyDraft(CipherType.SecureNote), name: "Not trashed" }, vault)
+        created.push(cipher.id)
+        await expect(deleteItemPermanently(find(await sync(), cipher.id))).rejects.toThrow(/trash/)
+        expect((await raw(cipher.id)).id).toBe(cipher.id)
+      })
     })
   })
 })
