@@ -1,14 +1,16 @@
 import { Link, getRouteApi } from "@tanstack/react-router"
-import { RefreshCw, Search, Star } from "lucide-react"
+import { Plus, RefreshCw, Search, Star } from "lucide-react"
 import { useEffect, useRef } from "react"
 
 import { IconButton } from "@/components/ui/button"
+import { MenuButton } from "@/components/ui/menu"
 import { cn } from "@/lib/cn"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
-import { type VaultFilter, itemSubtitle, parseFilter } from "@/lib/vault/filter"
+import { type CreatableType, creatableTypes } from "@/lib/vault/draft"
+import { type VaultFilter, itemSubtitle, parseFilter, typeLabels } from "@/lib/vault/filter"
 
 import { ItemIcon } from "./item-icon"
-import { filterGroups, filterLabel } from "./sidebar"
+import { filterGroups, filterLabel, typeIcons } from "./sidebar"
 
 const route = getRouteApi("/vault")
 
@@ -21,6 +23,7 @@ interface ItemListProps {
   selectedId: string | undefined
   syncing: boolean
   onSync: () => void
+  onCreate: (type: CreatableType) => void
   className?: string
 }
 
@@ -33,6 +36,7 @@ export function ItemList({
   selectedId,
   syncing,
   onSync,
+  onCreate,
   className,
 }: ItemListProps) {
   const navigate = route.useNavigate()
@@ -50,7 +54,7 @@ export function ItemList({
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [])
 
-  const setSearch = (patch: { filter?: VaultFilter; item?: undefined }) => {
+  const setSearch = (patch: { filter?: VaultFilter; item?: undefined; create?: undefined }) => {
     const filterPatch = patch.filter === "all" ? { filter: undefined } : {}
     navigate({ search: (prev) => ({ ...prev, ...patch, ...filterPatch }), replace: true }).catch((error: unknown) =>
       console.error(error)
@@ -87,13 +91,25 @@ export function ItemList({
           <IconButton label={syncing ? "Syncing…" : "Sync"} onClick={onSync} disabled={syncing}>
             <RefreshCw className={cn(syncing && "animate-spin")} />
           </IconButton>
+          <MenuButton
+            label="New item"
+            items={creatableTypes.map((type) => {
+              const Icon = typeIcons[type]
+              return { label: typeLabels[type].singular, icon: <Icon aria-hidden />, onSelect: () => onCreate(type) }
+            })}
+            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg bg-accent-solid text-accent-solid-fg transition-colors duration-100 hover:bg-accent-solid-hover [&_svg]:size-4"
+          >
+            <Plus aria-hidden />
+          </MenuButton>
         </div>
         <div className="flex items-center justify-between gap-3">
           {/* Below the sidebar breakpoint, the filters are a native select. */}
           <select
             aria-label="Filter"
             value={filter}
-            onChange={(event) => setSearch({ filter: parseFilter(event.target.value), item: undefined })}
+            onChange={(event) =>
+              setSearch({ filter: parseFilter(event.target.value), item: undefined, create: undefined })
+            }
             className="h-8 min-w-0 rounded-lg border border-line-strong bg-surface px-2 text-[13px] font-medium shell:hidden"
           >
             {filterGroups(vault).map((group, index) => (
@@ -123,7 +139,7 @@ export function ItemList({
             <li key={item.id} className="[contain-intrinsic-size:auto_56px] [content-visibility:auto]">
               <Link
                 to="/vault"
-                search={(prev) => ({ ...prev, item: item.id })}
+                search={(prev) => ({ ...prev, item: item.id, edit: undefined, create: undefined })}
                 aria-current={item.id === selectedId ? "true" : undefined}
                 className={cn(
                   "flex h-14 items-center gap-3 rounded-lg px-3 transition-colors duration-100",

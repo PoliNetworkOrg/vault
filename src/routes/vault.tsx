@@ -3,12 +3,17 @@ import { createFileRoute } from "@tanstack/react-router"
 import { Spinner } from "@/components/ui/spinner"
 import { VaultPage } from "@/features/vault/vault-page"
 import { requireStatus } from "@/lib/guards"
+import { type CreatableType, isCreatableType } from "@/lib/vault/draft"
 import { type VaultFilter, parseFilter } from "@/lib/vault/filter"
 import { vaultQuery } from "@/lib/vault/query"
 
 export interface VaultSearch {
   filter?: VaultFilter
   item?: string
+  /** The selected item is open for editing. Only this flag is in the URL, never what is typed into the form. */
+  edit?: true
+  /** A new item of this type is being created. */
+  create?: CreatableType
 }
 
 export const Route = createFileRoute("/vault")({
@@ -17,6 +22,8 @@ export const Route = createFileRoute("/vault")({
     return {
       filter: filter === "all" ? undefined : filter,
       item: typeof search.item === "string" && search.item ? search.item : undefined,
+      edit: search.edit === true ? true : undefined,
+      create: isCreatableType(search.create) ? search.create : undefined,
     }
   },
   beforeLoad: () => requireStatus("unlocked"),

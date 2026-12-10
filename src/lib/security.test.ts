@@ -102,6 +102,25 @@ describe("decrypted data in the router (H2)", () => {
   })
 })
 
+describe("drafts stay out of the URL", () => {
+  const validate = vaultRoute.options.validateSearch as (search: Record<string, unknown>) => unknown
+
+  it("keeps only the editing flag and the type of a new item", () => {
+    expect(validate({ item: "id", edit: true, name: "Bank", password: "hunter2", notes: "x" })).toEqual({
+      filter: undefined,
+      item: "id",
+      edit: true,
+      create: undefined,
+    })
+    expect(validate({ create: CipherType.Card })).toMatchObject({ create: CipherType.Card })
+  })
+
+  it("refuses types that can't be created and malformed flags", () => {
+    expect(validate({ create: CipherType.SshKey, edit: "yes" })).toMatchObject({ create: undefined, edit: undefined })
+    expect(validate({ create: "1" })).toMatchObject({ create: undefined })
+  })
+})
+
 describe("KDF settings from the server (M3)", () => {
   it.each([
     { type: KdfType.Pbkdf2, iterations: 5000 },
