@@ -43,6 +43,25 @@ export function matchesFilter(item: VaultItem, filter: VaultFilter): boolean {
   return item.collectionIds.includes(id ?? "")
 }
 
+/** How many items each filter shows, for the counts in the sidebar and the filter menus. */
+export function filterCounts(items: readonly VaultItem[]): Map<VaultFilter, number> {
+  const counts = new Map<VaultFilter, number>()
+  const add = (filter: VaultFilter) => counts.set(filter, (counts.get(filter) ?? 0) + 1)
+  for (const item of items) {
+    if (item.deletedDate !== null) {
+      add("trash")
+      continue
+    }
+    add("all")
+    if (item.favorite) add("favorites")
+    add(`type:${item.type}`)
+    if (item.folderId) add(`folder:${item.folderId}`)
+    else if (!item.organizationId) add(`folder:${NO_FOLDER}`)
+    for (const id of item.collectionIds) add(`collection:${id}`)
+  }
+  return counts
+}
+
 function hostOf(uri: string): string | null {
   try {
     return new URL(uri.includes("://") ? uri : `https://${uri}`).hostname || null
