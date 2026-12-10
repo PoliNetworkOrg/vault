@@ -17,6 +17,17 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   accepted only with a legacy key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
   (KDF settings come from the server before sign-in), and keep cipher and organization keys at 64 bytes; only the
   user key may be a legacy 32-byte key.
+- **Writes keep what they don't model.** An edit is built from the encrypted item as the server sent it
+  (`VaultItem.encrypted`), re-encrypting only the values that changed under the key that decrypts the item
+  (`src/lib/vault/payload.ts`). Never rebuild an item from the view model: passkeys, password history, URI match
+  settings, linked fields, attachments, the item key and fields from newer servers would be lost. Every value is
+  encrypted as a type 2 EncString with a fresh IV (`encryptString`), never type 0.
+- **No writes into organizations.** The owner of an item is taken from the stored item, never from the form. Creating
+  items in an organization or moving personal items into one is not supported: the server knows each account's
+  public key and could hand out an organization key of its own choosing.
+- **Drafts live in React state only.** Not in storage, the URL (only `?edit=true` or `?create=<type>`) or the query
+  cache; locking unmounts the form and discards them. Inputs in the item form set `autoComplete="off"` and
+  `spellCheck={false}`, so typed values reach neither the browser's autofill history nor a spell-checking service.
 - **Same origin only.** The client calls relative paths and is served by Vaultwarden in production. It must stay
   within Vaultwarden's Content Security Policy: no inline scripts or styles injected as scripts, no `eval`, no
   third-party hosts for scripts, fonts, images or API calls.
@@ -31,6 +42,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   mistake (a wrong password).
 - Crypto changes need tests against an independent implementation (Node's `crypto`) and, for protocol changes,
   `pnpm test:integration` against the local Vaultwarden.
-- Writes to the API must send `encryptedFor` (the user id) with items; Vaultwarden refuses items without it.
+- Writes to the API must send `encryptedFor` (the user id) with items; Vaultwarden refuses items without it. Edits send
+  `lastKnownRevisionDate` and are checked against the item's current revision first (`src/lib/vault/mutations.ts`):
+  Vaultwarden itself only refuses a copy more than a second out of date.
 - UI follows PoliNetwork's design tokens (`--pn-*` in `src/styles.css`): one accent, borders for static surfaces,
   shadows only for floating layers, motion only for changes the user caused.
