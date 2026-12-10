@@ -12,12 +12,29 @@ export interface TokenResponse {
   access_token: string
   expires_in: number
   refresh_token?: string
-  key: string
+  /** The user key, encrypted with the master key. Absent for an account created by single sign-on without a password. */
+  key?: string | null
   privateKey?: string | null
   kdf: number
   kdfIterations: number
   kdfMemory?: number | null
   kdfParallelism?: number | null
+  masterPasswordPolicy?: MasterPasswordPolicy | null
+  userDecryptionOptions?: { hasMasterPassword?: boolean } | null
+}
+
+/** The rules an organization sets for master passwords (`SSO_MASTER_PASSWORD_POLICY` on Vaultwarden). */
+export interface MasterPasswordPolicy {
+  minComplexity?: number | null
+  minLength?: number | null
+  requireLower?: boolean | null
+  requireUpper?: boolean | null
+  requireNumbers?: boolean | null
+  requireSpecial?: boolean | null
+}
+
+export interface ServerConfigResponse {
+  environment?: { vault?: string | null; identity?: string | null } | null
 }
 
 export interface TokenErrorResponse {

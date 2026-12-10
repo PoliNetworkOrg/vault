@@ -1,13 +1,31 @@
 import { useSyncExternalStore } from "react"
 
 import { ApiError, apiFetch } from "@/lib/api/client"
-import { type TwoFactorInput, passwordGrant, prelogin, refreshGrant } from "@/lib/api/identity"
-import type { TokenErrorResponse, TokenResponse } from "@/lib/api/types"
+import {
+  type TwoFactorInput,
+  authorizationCodeGrant,
+  kdfFromResponse,
+  passwordGrant,
+  prelogin,
+  refreshGrant,
+  serverEnvironment,
+} from "@/lib/api/identity"
+import type { MasterPasswordPolicy, TokenErrorResponse, TokenResponse } from "@/lib/api/types"
 import { clearClipboardNow } from "@/lib/clipboard"
+import { DEFAULT_KDF, generateAccountKeys } from "@/lib/crypto/account-keys"
 import { DecryptionError, EncType, PrivateKey, decryptBytes, parseEncString } from "@/lib/crypto/enc-string"
-import type { Bytes } from "@/lib/crypto/encoding"
-import { type KdfConfig, deriveMasterKey, hashMasterKey, stretchMasterKey } from "@/lib/crypto/kdf"
+import { type Bytes, base64ToBytes, bytesToUtf8 } from "@/lib/crypto/encoding"
+import { type KdfConfig, KdfType, deriveMasterKey, hashMasterKey, stretchMasterKey } from "@/lib/crypto/kdf"
 import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
+import {
+  type SsoCallback,
+  authorizeUrl,
+  codeChallenge,
+  createSsoFlow,
+  saveSsoFlow,
+  ssoRedirectUri,
+  takeSsoFlow,
+} from "@/lib/sso"
 
 /**
  * What survives a reload, in sessionStorage (gone when the tab closes): tokens and the account's keys *as the server
@@ -162,10 +180,12 @@ export async function startSignIn(email: string, password: string): Promise<Sign
 
 export type SignInResult = { status: "signed-in" } | { status: "two-factor"; providers: number[] }
 
-export async function completeSignIn(attempt: SignInAttempt, twoFactor?: TwoFactorInput): Promise<SignInResult> {
-  let token: TokenResponse
+type TwoFactorRequired = { status: "two-factor"; providers: number[] }
+
+/** A grant refused for want of a second factor becomes a result; any other refusal is thrown. */
+async function requestToken(grant: () => Promise<TokenResponse>): Promise<TokenResponse | TwoFactorRequired> {
   try {
-    token = await passwordGrant(attempt.email, attempt.passwordHash, twoFactor)
+    return await grant()
   } catch (error) {
     const body = error instanceof ApiError ? (error.body as TokenErrorResponse | null) : null
     if (body?.twoFactorProviders?.length) {
@@ -173,8 +193,18 @@ export async function completeSignIn(attempt: SignInAttempt, twoFactor?: TwoFact
     }
     throw error
   }
+}
+
+function isTwoFactor(result: TokenResponse | TwoFactorRequired): result is TwoFactorRequired {
+  return "status" in result
+}
+
+export async function completeSignIn(attempt: SignInAttempt, twoFactor?: TwoFactorInput): Promise<SignInResult> {
+  const token = await requestToken(() => passwordGrant(attempt.email, attempt.passwordHash, twoFactor))
+  if (isTwoFactor(token)) return token
 
   if (!token.refresh_token) throw new Error("The server did not issue a refresh token")
+  if (!token.key) throw new Error("The server did not send the account's key")
   const session: StoredSession = {
     email: attempt.email,
     kdf: attempt.kdf,
@@ -190,6 +220,148 @@ export async function completeSignIn(attempt: SignInAttempt, twoFactor?: TwoFact
   writeStorage(session)
   emit()
   return { status: "signed-in" }
+}
+
+/**
+ * Starts single sign-on: navigates this tab to the server's authorize endpoint, on the server's own origin. The
+ * promise never resolves when the navigation starts.
+ */
+export async function beginSso(): Promise<never> {
+  const environment = await serverEnvironment()
+  const flow = createSsoFlow()
+  const url = authorizeUrl(environment.identity, environment.vault, flow, await codeChallenge(flow.codeVerifier))
+  saveSsoFlow(flow)
+  window.location.assign(url)
+  return new Promise<never>(() => {})
+}
+
+/** A single sign-on checked against the flow this tab started, ready to exchange its code. */
+export interface SsoAttempt {
+  code: string
+  codeVerifier: string
+  redirectUri: string
+}
+
+/** Checks the callback's state against the flow this tab started (and drops the flow), before anything is sent. */
+export async function startSsoSignIn(callback: SsoCallback): Promise<SsoAttempt> {
+  const flow = takeSsoFlow(callback.state)
+  const environment = await serverEnvironment()
+  return { code: callback.code, codeVerifier: flow.codeVerifier, redirectUri: ssoRedirectUri(environment.vault) }
+}
+
+/** An account created by single sign-on that has no master password, and so no keys, yet. Memory only. */
+export interface NewSsoAccount {
+  email: string
+  accessToken: string
+  refreshToken: string
+  accessTokenExpiresAt: number
+  policy: MasterPasswordPolicy | null
+}
+
+export type SsoSignInResult =
+  | { status: "locked" }
+  | TwoFactorRequired
+  | { status: "needs-password"; account: NewSsoAccount }
+
+/** The account's email, from the access token Vaultwarden issued. Only read, never trusted for authorization. */
+function tokenEmail(accessToken: string): string {
+  const payload = accessToken.split(".")[1]
+  if (payload) {
+    try {
+      const base64 = payload
+        .replace(/-/g, "+")
+        .replace(/_/g, "/")
+        .padEnd(Math.ceil(payload.length / 4) * 4, "=")
+      const claims = JSON.parse(bytesToUtf8(base64ToBytes(base64))) as { email?: unknown }
+      if (typeof claims.email === "string" && claims.email) return claims.email
+    } catch (error) {
+      console.error(error)
+    }
+  }
+  throw new Error("The server's token doesn't say which account signed in")
+}
+
+/**
+ * Exchanges the single sign-on code. Single sign-on proves who the user is, not their master password, so an account
+ * that has one is stored locked: the lock screen derives the keys from the master password, without the server. An
+ * account without one must choose it first (`setSsoMasterPassword`).
+ */
+export async function completeSsoSignIn(attempt: SsoAttempt, twoFactor?: TwoFactorInput): Promise<SsoSignInResult> {
+  const token = await requestToken(() =>
+    authorizationCodeGrant(attempt.code, attempt.codeVerifier, attempt.redirectUri, twoFactor)
+  )
+  if (isTwoFactor(token)) return token
+
+  if (!token.refresh_token) throw new Error("The server did not issue a refresh token")
+  const tokens = {
+    email: tokenEmail(token.access_token),
+    accessToken: token.access_token,
+    refreshToken: token.refresh_token,
+    accessTokenExpiresAt: Date.now() + token.expires_in * 1000,
+  }
+
+  const hasMasterPassword = token.userDecryptionOptions?.hasMasterPassword ?? Boolean(token.key)
+  if (!hasMasterPassword) {
+    if (token.key) throw new Error("This account is unlocked without a master password, which isn't supported")
+    return { status: "needs-password", account: { ...tokens, policy: token.masterPasswordPolicy ?? null } }
+  }
+  if (!token.key) throw new Error("The server did not send the account's key")
+
+  const session: StoredSession = {
+    ...tokens,
+    kdf: kdfFromResponse(token),
+    protectedUserKey: token.key,
+    protectedPrivateKey: token.privateKey ?? null,
+  }
+  stored = session
+  keys = null
+  writeStorage(session)
+  emit()
+  return { status: "locked" }
+}
+
+/**
+ * Gives an account created by single sign-on its master password and keys, then opens the vault. Vaultwarden accepts
+ * the invitation to `orgIdentifier` here, and every pending invitation when it doesn't send email.
+ */
+export async function setSsoMasterPassword(
+  account: NewSsoAccount,
+  password: string,
+  /** The organization whose invitation brought the user here (`src/lib/invite.ts`): joined in the same call. */
+  orgIdentifier?: string
+): Promise<void> {
+  const kdf = DEFAULT_KDF
+  const generated = await generateAccountKeys(password, account.email, kdf)
+  await apiFetch("/api/accounts/set-password", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${account.accessToken}` },
+    body: JSON.stringify({
+      kdf: kdf.type,
+      kdfIterations: kdf.iterations,
+      kdfMemory: kdf.type === KdfType.Argon2id ? kdf.memory : null,
+      kdfParallelism: kdf.type === KdfType.Argon2id ? kdf.parallelism : null,
+      key: generated.protectedUserKey,
+      keys: { encryptedPrivateKey: generated.protectedPrivateKey, publicKey: generated.publicKey },
+      masterPasswordHash: generated.masterPasswordHash,
+      masterPasswordHint: null,
+      orgIdentifier: orgIdentifier ?? null,
+    }),
+  })
+
+  const session: StoredSession = {
+    email: account.email,
+    kdf,
+    accessToken: account.accessToken,
+    refreshToken: account.refreshToken,
+    accessTokenExpiresAt: account.accessTokenExpiresAt,
+    protectedUserKey: generated.protectedUserKey,
+    protectedPrivateKey: generated.protectedPrivateKey,
+  }
+  const opened = await openKeys(session, generated.masterKey, password)
+  stored = session
+  keys = opened
+  writeStorage(session)
+  emit()
 }
 
 async function refreshAccessToken(): Promise<string> {
