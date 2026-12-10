@@ -4,7 +4,15 @@ import * as node from "node:crypto"
 
 import { describe, expect, it } from "vite-plus/test"
 
-import { DecryptionError, PrivateKey, decryptString } from "./enc-string"
+import {
+  DecryptionError,
+  EncryptionError,
+  PrivateKey,
+  decryptString,
+  encryptBytes,
+  encryptString,
+  encryptedLength,
+} from "./enc-string"
 import { type Bytes, base32ToBytes, bytesToBase64, utf8ToBytes } from "./encoding"
 import { KdfType, WeakKdfError, deriveMasterKey, hashMasterKey, stretchMasterKey } from "./kdf"
 import { importSymmetricKey } from "./symmetric-key"
@@ -57,6 +65,54 @@ describe("EncString", () => {
     )
     const decrypted = await new PrivateKey(der).decrypt(`${type}.${b64(data)}`)
     expect(Buffer.from(decrypted).equals(orgKey)).toBe(true)
+  })
+})
+
+/** Verifies and decrypts a type 2 EncString with Node's crypto, independently of the client's code. */
+function nodeDecrypt(value: string, raw: Buffer): Buffer {
+  const match = /^2\.([^|]+)\|([^|]+)\|([^|]+)$/.exec(value)
+  if (!match) throw new Error("Not a type 2 EncString")
+  const [iv, data, mac] = match.slice(1).map((part) => Buffer.from(part!, "base64")) as [Buffer, Buffer, Buffer]
+  const expected = node.createHmac("sha256", raw.subarray(32)).update(iv).update(data).digest()
+  if (iv.length !== 16 || !node.timingSafeEqual(mac, expected)) throw new Error("MAC mismatch")
+  const decipher = node.createDecipheriv("aes-256-cbc", raw.subarray(0, 32), iv)
+  return Buffer.concat([decipher.update(data), decipher.final()])
+}
+
+describe("encryption", () => {
+  const raw = node.randomBytes(64)
+
+  it.each(["", "a", "correct horse battery staple ✓", "x".repeat(16), "🔑".repeat(300)])(
+    "encrypts %j so that Node can verify and decrypt it",
+    async (plaintext) => {
+      const key = await importSymmetricKey(new Uint8Array(raw))
+      const value = await encryptString(plaintext, key)
+      expect(nodeDecrypt(value, raw).toString("utf8")).toBe(plaintext)
+      expect(value.length).toBe(encryptedLength(Buffer.byteLength(plaintext)))
+    }
+  )
+
+  it("encrypts bytes, such as a key, losslessly", async () => {
+    const key = await importSymmetricKey(new Uint8Array(raw))
+    const secret = node.randomBytes(64)
+    expect(nodeDecrypt(await encryptBytes(new Uint8Array(secret), key), raw).equals(secret)).toBe(true)
+  })
+
+  it("uses a fresh IV for every value", async () => {
+    const key = await importSymmetricKey(new Uint8Array(raw))
+    const values = await Promise.all(Array.from({ length: 50 }, () => encryptString("same", key)))
+    const ivs = new Set(values.map((value) => value.slice(2).split("|")[0]))
+    expect(ivs.size).toBe(values.length)
+  })
+
+  it("round-trips through the client's own decryption", async () => {
+    const key = await importSymmetricKey(new Uint8Array(raw))
+    expect(await decryptString(await encryptString("hunter2", key), key)).toBe("hunter2")
+  })
+
+  it("refuses a legacy key without a MAC key", async () => {
+    const legacy = await importSymmetricKey(new Uint8Array(node.randomBytes(32)))
+    await expect(encryptString("secret", legacy)).rejects.toBeInstanceOf(EncryptionError)
   })
 })
 
