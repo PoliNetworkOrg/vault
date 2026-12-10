@@ -1,71 +1,85 @@
-import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
+import { useSuspenseQuery } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
-import { useDeferredValue, useEffect, useMemo, useState } from "react"
+import { SearchX } from "lucide-react"
+import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 
+import { Button } from "@/components/ui/button"
+import { EmptyState } from "@/components/ui/empty-state"
+import { InlineAlert } from "@/components/ui/inline-alert"
+import { Kbd } from "@/components/ui/kbd"
+import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/cn"
-import { lock } from "@/lib/session"
+import { formatTime } from "@/lib/format"
+import { useIdleLock } from "@/lib/hooks/use-idle-lock"
+import { SIDE_BY_SIDE, useMediaQuery } from "@/lib/hooks/use-media-query"
+import { isPlainKeyOutsideField, useSingleKeyShortcuts } from "@/lib/preferences"
+import { toast } from "@/lib/toast"
 import type { CreatableType } from "@/lib/vault/draft"
 import { NO_FOLDER, matchesFilter, matchesQuery } from "@/lib/vault/filter"
 import { vaultQuery } from "@/lib/vault/query"
 
-import { ItemActions } from "./item-actions"
 import { ItemDetail } from "./item-detail"
-import { ItemForm } from "./item-form/item-form"
-import { ItemList } from "./item-list"
+import { ItemList, type OpenedBy } from "./item-list"
+import { rememberVaultLocation } from "./last-location"
+import { filterLabel } from "./nav"
 import { RepromptGate } from "./reprompt-gate"
-import { MobileTopBar, Sidebar } from "./sidebar"
+import { VaultShellContext } from "./shell-context"
+import { ShortcutsDialog } from "./shortcuts-dialog"
+import { Rail, Sidebar, TopBar, modKey } from "./sidebar"
+
+// The editor and the command palette load when first opened, so the vault opens on a smaller bundle.
+const ItemForm = lazy(() => import("./item-form/item-form").then((module) => ({ default: module.ItemForm })))
+const CommandPalette = lazy(() => import("./command-palette").then((module) => ({ default: module.CommandPalette })))
 
 const route = getRouteApi("/vault")
 
-/** Locks the vault after this long without a key press, click or touch. */
-const IDLE_LOCK_MS = 15 * 60 * 1000
+/** A sync older than this runs again when the window gets focus back. */
+const FOCUS_SYNC_MS = 5 * 60 * 1000
 
-/**
- * Compares wall-clock time rather than waiting on one long timer: timers pause while the computer sleeps, so a laptop
- * closed with the vault open must lock as soon as it wakes, not 15 minutes of awake time later.
- */
-function useIdleLock() {
-  useEffect(() => {
-    let lastActivity = Date.now()
-    const activity = () => {
-      lastActivity = Date.now()
-    }
-    const check = () => {
-      if (Date.now() - lastActivity >= IDLE_LOCK_MS) lock()
-    }
-    const interval = setInterval(check, 10_000)
-    const events = ["pointerdown", "keydown", "wheel", "touchstart"] as const
-    for (const event of events) window.addEventListener(event, activity, { passive: true })
-    document.addEventListener("visibilitychange", check)
-    window.addEventListener("focus", check)
-    return () => {
-      clearInterval(interval)
-      for (const event of events) window.removeEventListener(event, activity)
-      document.removeEventListener("visibilitychange", check)
-      window.removeEventListener("focus", check)
-    }
-  }, [])
+function PaneLoading({ label }: { label: string }) {
+  return (
+    <p role="status" className="flex items-center gap-2 p-8 text-fg-muted">
+      <Spinner /> {label}
+    </p>
+  )
+}
+
+function NoSelection() {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-1.5 p-8 text-center">
+      <p className="text-[15px] font-semibold">Select an item</p>
+      <p className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-[13px] text-fg-muted pointer-coarse:hidden">
+        <Kbd>↑</Kbd>
+        <Kbd>↓</Kbd> to move through the list · <Kbd>/</Kbd> to search · <Kbd>{modKey}</Kbd>
+        <Kbd>K</Kbd> for everything
+      </p>
+    </div>
+  )
 }
 
 export function VaultPage() {
   useIdleLock()
-  const { data: vault, isFetching, error, refetch } = useSuspenseQuery(vaultQuery)
-  const queryClient = useQueryClient()
+  const { data: vault, isFetching, error, refetch, dataUpdatedAt } = useSuspenseQuery(vaultQuery)
   const { filter = "all", item: selectedId, edit, create } = route.useSearch()
   const navigate = route.useNavigate()
+  const sideBySide = useMediaQuery(SIDE_BY_SIDE)
+  const singleKey = useSingleKeyShortcuts()
   // Kept out of the URL, so searches don't land in the browser's history; gone when the vault locks.
   const [search, setSearch] = useState("")
   const query = useDeferredValue(search)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [openedBy, setOpenedBy] = useState<OpenedBy | null>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const paneRef = useRef<HTMLElement>(null)
 
-  const items = useMemo(
-    () => vault.items.filter((item) => matchesFilter(item, filter) && matchesQuery(item, query)),
-    [vault.items, filter, query]
-  )
+  const inFilter = useMemo(() => vault.items.filter((item) => matchesFilter(item, filter)), [vault.items, filter])
+  const items = useMemo(() => inFilter.filter((item) => matchesQuery(item, query)), [inFilter, query])
   const selected = selectedId ? vault.items.find((item) => item.id === selectedId) : undefined
   // Only the "editing" flag is in the URL; whether the item may be edited is decided here, from the server's answer.
   const editing =
     edit && selected && selected.canEdit && !selected.broken && !selected.deletedDate ? selected : undefined
-  const paneOpen = Boolean(selected) || create !== undefined
+  const paneOpen = Boolean(selectedId) || create !== undefined
   // A new item goes into the folder being looked at.
   const folderFilter = filter.startsWith("folder:") ? filter.slice("folder:".length) : null
   const createFolderId =
@@ -73,94 +87,243 @@ export function VaultPage() {
       ? folderFilter
       : null
 
-  const go = (
-    patch: { item?: string; edit?: true; create?: CreatableType },
-    options: { ignoreBlocker?: boolean } = {}
-  ) => {
-    navigate({
-      search: (prev) => ({ ...prev, item: undefined, edit: undefined, create: undefined, ...patch }),
-      ...options,
-    }).catch((caught: unknown) => console.error(caught))
+  useEffect(
+    () => rememberVaultLocation({ item: selectedId, filter: filter === "all" ? undefined : filter }),
+    [selectedId, filter]
+  )
+
+  const go = useCallback(
+    (
+      patch: { item?: string; edit?: true; create?: CreatableType },
+      options: { ignoreBlocker?: boolean; replace?: boolean } = {}
+    ) =>
+      navigate({
+        search: (prev) => ({ ...prev, item: undefined, edit: undefined, create: undefined, ...patch }),
+        ...options,
+      }).catch((caught: unknown) => console.error(caught)),
+    [navigate]
+  )
+
+  /** Moves focus into the open item: its re-prompt field, else its first value, else its title. */
+  const focusPane = () =>
+    requestAnimationFrame(() => {
+      const pane = paneRef.current
+      const target =
+        pane?.querySelector<HTMLElement>("[data-gate-input]") ??
+        pane?.querySelector<HTMLElement>("[data-field-value]") ??
+        pane?.querySelector<HTMLElement>("[data-item-title]")
+      target?.focus()
+    })
+
+  // Arriving with nothing focused (after unlocking, or from a link), the list takes focus when it is on screen,
+  // so ↑/↓ work at once; on a phone showing one item, its first value does.
+  useEffect(() => {
+    if (document.activeElement !== document.body) return
+    if (sideBySide || !selectedId) listRef.current?.focus({ preventScroll: true })
+    else focusPane()
+  }, [])
+
+  const open = (id: string, by: OpenedBy) => {
+    setOpenedBy(by)
+    if (id === selectedId && !edit && create === undefined) {
+      if (by === "enter") focusPane()
+      return
+    }
+    void go({ item: id }, { replace: by === "arrow" }).then(() => {
+      if (by === "enter" || (by === "click" && !sideBySide)) focusPane()
+    })
   }
 
-  const sync = () => {
-    refetch().catch((caught: unknown) => console.error(caught))
+  const backToList = () => {
+    const refocus = () => requestAnimationFrame(() => listRef.current?.focus())
+    if (sideBySide) refocus()
+    else void go({}).then(refocus)
   }
+
+  const sync = useCallback(() => {
+    refetch().then(
+      (result) => {
+        if (!result.error) toast({ id: "sync", title: "Vault synced." })
+      },
+      (caught: unknown) => console.error(caught)
+    )
+  }, [refetch])
+
+  // A vault synced more than 5 minutes ago syncs again when the window gets focus, unless a form is open.
+  const latest = useRef({ dataUpdatedAt, busy: false })
+  latest.current = { dataUpdatedAt, busy: isFetching || Boolean(edit) || create !== undefined }
+  useEffect(() => {
+    const onFocus = () => {
+      const { dataUpdatedAt: syncedAt, busy } = latest.current
+      if (!busy && Date.now() - syncedAt > FOCUS_SYNC_MS) refetch().catch((caught: unknown) => console.error(caught))
+    }
+    window.addEventListener("focus", onFocus)
+    return () => window.removeEventListener("focus", onFocus)
+  }, [refetch])
+
+  // ⌘K / Ctrl+K opens the palette from anywhere; `?` opens the shortcuts outside a field.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+        if (document.querySelector("dialog[open]") && !paletteOpen) return
+        event.preventDefault()
+        setPaletteOpen((current) => !current)
+      } else if (
+        singleKey &&
+        event.key === "?" &&
+        isPlainKeyOutsideField(event) &&
+        !document.querySelector("dialog[open]")
+      ) {
+        event.preventDefault()
+        setShortcutsOpen(true)
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [singleKey, paletteOpen])
 
   // A failed sync keeps the last decrypted vault on screen; say so instead of replacing the page.
-  const syncError = error && queryClient.getQueryState(vaultQuery.queryKey)?.data ? error : null
+  const syncAlert = error ? (
+    <InlineAlert
+      tone="warning"
+      action={
+        <Button size="sm" variant="ghost" loading={isFetching} onClick={sync} className="text-warning">
+          Retry
+        </Button>
+      }
+    >
+      Couldn't sync. Showing the vault from {formatTime(dataUpdatedAt)}.
+    </InlineAlert>
+  ) : null
+
+  const shell = useMemo(
+    () => ({
+      openPalette: () => setPaletteOpen(true),
+      openShortcuts: () => setShortcutsOpen(true),
+      sync,
+      syncing: isFetching,
+      syncedAt: dataUpdatedAt,
+    }),
+    [sync, isFetching, dataUpdatedAt]
+  )
+
+  const backLabel = filterLabel(vault, filter)
+  let pane = null
+  if (create !== undefined) {
+    pane = (
+      <Suspense fallback={<PaneLoading label="Opening the editor…" />}>
+        <ItemForm
+          key={`create-${create}`}
+          target={{ kind: "create", type: create, folderId: createFolderId }}
+          vault={vault}
+          onSaved={(id) => void go({ item: id }, { ignoreBlocker: true })}
+          onCancel={() => void go({})}
+        />
+      </Suspense>
+    )
+  } else if (editing) {
+    pane = (
+      <RepromptGate
+        key={editing.id}
+        required={editing.reprompt}
+        message="Enter your master password to edit it."
+        action="Edit item"
+        autoFocus
+        className="m-4 h-fit w-full max-w-[720px] shell:m-6 wide:m-8"
+      >
+        <Suspense fallback={<PaneLoading label="Opening the editor…" />}>
+          <ItemForm
+            target={{ kind: "edit", item: editing }}
+            vault={vault}
+            onSaved={(id) => void go({ item: id }, { ignoreBlocker: true })}
+            onCancel={() => void go({ item: editing.id })}
+          />
+        </Suspense>
+      </RepromptGate>
+    )
+  } else if (selected) {
+    pane = (
+      <ItemDetail
+        key={selected.id}
+        item={selected}
+        vault={vault}
+        onEdit={() => void go({ item: selected.id, edit: true })}
+        onDeleted={() => void go({}, { ignoreBlocker: true })}
+        backLabel={backLabel}
+        onBack={backToList}
+        stacked={!sideBySide}
+        focusGate={openedBy === "click" || openedBy === "enter"}
+        onEscape={backToList}
+      />
+    )
+  } else if (selectedId) {
+    pane = (
+      <EmptyState
+        icon={SearchX}
+        title="This item is no longer in your vault"
+        className="flex-1"
+        action={
+          <Button size="sm" onClick={backToList}>
+            Back to {backLabel}
+          </Button>
+        }
+      >
+        It may have been deleted, or moved out of your reach, on another device.
+      </EmptyState>
+    )
+  } else if (items.length > 0) {
+    pane = <NoSelection />
+  }
 
   return (
-    <div className="flex h-dvh overflow-hidden">
-      <Sidebar vault={vault} filter={filter} className="hidden shell:flex" />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <MobileTopBar className="shell:hidden" />
-        {syncError && (
-          <p role="alert" className="border-b bg-danger-bg px-4 py-2 text-[13px] text-danger">
-            Sync failed: {syncError.message}
-          </p>
-        )}
-        <div className="flex min-h-0 flex-1">
-          <ItemList
-            vault={vault}
-            items={items}
-            filter={filter}
-            query={search}
-            onQueryChange={setSearch}
-            selectedId={selected?.id}
-            syncing={isFetching}
-            onSync={sync}
-            onCreate={(type) => go({ create: type })}
-            className={cn("w-full wide:w-[400px] wide:shrink-0 wide:border-r", paneOpen && "max-wide:hidden")}
-          />
-          <section
-            aria-label="Item"
-            className={cn("min-w-0 flex-1 overflow-y-auto bg-surface", paneOpen ? "flex" : "hidden wide:flex")}
-          >
-            {create !== undefined ? (
-              <ItemForm
-                key={`create-${create}`}
-                target={{ kind: "create", type: create, folderId: createFolderId }}
-                vault={vault}
-                onSaved={(id) => go({ item: id }, { ignoreBlocker: true })}
-                onCancel={() => go({})}
-              />
-            ) : editing ? (
-              <RepromptGate
-                key={editing.id}
-                required={editing.reprompt}
-                message="This item is protected. Enter your master password to edit it."
-                action="Edit item"
-                className="mx-4 my-4 h-fit w-full max-w-2xl self-start shell:mx-auto shell:my-8"
-              >
-                <ItemForm
-                  target={{ kind: "edit", item: editing }}
-                  vault={vault}
-                  onSaved={(id) => go({ item: id }, { ignoreBlocker: true })}
-                  onCancel={() => go({ item: editing.id })}
-                />
-              </RepromptGate>
-            ) : selected ? (
-              <ItemDetail
-                key={selected.id}
-                item={selected}
-                vault={vault}
-                actions={
-                  <ItemActions
-                    item={selected}
-                    onEdit={() => go({ item: selected.id, edit: true })}
-                    onDeleted={() => go({}, { ignoreBlocker: true })}
-                  />
-                }
-              />
-            ) : (
-              <div className="grid flex-1 place-items-center p-6 text-center text-fg-muted">
-                {selectedId ? "This item is no longer in your vault." : "Select an item to see its details."}
-              </div>
-            )}
-          </section>
+    <VaultShellContext.Provider value={shell}>
+      <div className="flex h-dvh overflow-hidden">
+        <Sidebar vault={vault} filter={filter} className="hidden wide:flex" />
+        <Rail vault={vault} filter={filter} className="hidden shell:flex wide:hidden" />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <TopBar className={cn("shell:hidden", paneOpen && "hidden")} />
+          <div className="flex min-h-0 flex-1">
+            <ItemList
+              vault={vault}
+              items={items}
+              total={inFilter.length}
+              filter={filter}
+              query={search}
+              onQueryChange={setSearch}
+              selectedId={selected?.id}
+              onOpen={open}
+              onCreate={(type) => void go({ create: type })}
+              sideBySide={sideBySide}
+              syncAlert={syncAlert}
+              listRef={listRef}
+              className={cn(
+                "w-full shell:w-80 shell:shrink-0 shell:border-r wide:w-[360px] desk:w-[400px]",
+                paneOpen && "max-shell:hidden"
+              )}
+            />
+            <section
+              ref={paneRef}
+              aria-label="Item"
+              className={cn("min-w-0 flex-1 flex-col overflow-y-auto bg-bg", paneOpen ? "flex" : "hidden shell:flex")}
+            >
+              {pane}
+            </section>
+          </div>
         </div>
       </div>
-    </div>
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            vault={vault}
+            onClose={() => setPaletteOpen(false)}
+            onOpenItem={(id) => {
+              setPaletteOpen(false)
+              open(id, "enter")
+            }}
+          />
+        </Suspense>
+      )}
+      <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    </VaultShellContext.Provider>
   )
 }

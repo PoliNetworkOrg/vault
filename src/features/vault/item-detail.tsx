@@ -1,124 +1,56 @@
-import { Link } from "@tanstack/react-router"
-import { ArrowLeft, Eye, EyeOff, ExternalLink, Star } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { ChevronLeft, Pencil } from "lucide-react"
+import { type ReactNode, useId, useState } from "react"
 
-import { IconButton } from "@/components/ui/button"
-import { CopyButton } from "@/components/ui/copy-button"
+import { Button } from "@/components/ui/button"
+import { InlineAlert } from "@/components/ui/inline-alert"
 import { CipherType, FieldType } from "@/lib/api/types"
-import { cn } from "@/lib/cn"
+import { formatDateTime, groupCardNumber } from "@/lib/format"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { typeLabels } from "@/lib/vault/filter"
 import { safeHref } from "@/lib/vault/validate"
 
+import { CustomFieldRow, FieldGroup, FieldRow, HiddenFieldRow } from "./field-row"
+import { ItemActions, canEditItem } from "./item-actions"
 import { ItemIcon } from "./item-icon"
-import { RepromptGate } from "./reprompt-gate"
+import { RepromptPrompt } from "./reprompt-gate"
 import { TotpCode } from "./totp-code"
-
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
-
-/** One labelled value. `secret` values start hidden; `copy` false drops the copy button. */
-function Field({
-  label,
-  value,
-  secret = false,
-  mono = false,
-  multiline = false,
-  copy = true,
-  children,
-}: {
-  label: string
-  value: string | null | undefined
-  secret?: boolean
-  mono?: boolean
-  multiline?: boolean
-  copy?: boolean
-  children?: ReactNode
-}) {
-  const [revealed, setRevealed] = useState(false)
-  if (!value && !children) return null
-  const hidden = secret && !revealed
-
-  return (
-    <div className="flex min-h-14 items-center gap-2 px-4 py-2">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[12px] text-fg-muted">{label}</span>
-        {children ?? (
-          <span
-            className={cn(
-              "text-[14px] break-words",
-              (mono || secret) && "font-mono",
-              multiline ? "whitespace-pre-wrap" : "truncate",
-              hidden && "tracking-widest"
-            )}
-          >
-            {hidden ? "••••••••••••" : value}
-          </span>
-        )}
-      </div>
-      {secret && value && (
-        <IconButton
-          label={revealed ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
-          onClick={() => setRevealed(!revealed)}
-        >
-          {revealed ? <EyeOff /> : <Eye />}
-        </IconButton>
-      )}
-      {copy && value && <CopyButton value={value} label={`Copy ${label.toLowerCase()}`} />}
-    </div>
-  )
-}
-
-function Card({ title, children }: { title?: string; children: ReactNode }) {
-  return (
-    <section className="flex flex-col gap-2">
-      {title && <h2 className="px-1 text-[13px] font-medium text-fg-muted">{title}</h2>}
-      <div className="divide-y rounded-xl border bg-surface">{children}</div>
-    </section>
-  )
-}
 
 function LoginFields({ item }: { item: VaultItem }) {
   const login = item.login
   if (!login) return null
+  const hasMain = login.username || login.password || login.totp
   return (
     <>
-      <Card>
-        <Field label="Username" value={login.username} />
-        {item.viewPassword ? (
-          <Field label="Password" value={login.password} secret />
-        ) : (
-          login.password && <Field label="Password" value="Hidden by your organization" copy={false} />
-        )}
-        {login.totp && (
-          <Field label="Verification code" value={login.totp} copy={false}>
-            <TotpCode secret={login.totp} />
-          </Field>
-        )}
-      </Card>
+      {hasMain && (
+        <FieldGroup>
+          <FieldRow label="Username" value={login.username} />
+          {item.viewPassword ? (
+            <FieldRow label="Password" value={login.password} kind="secret" />
+          ) : (
+            login.password && <HiddenFieldRow label="Password" />
+          )}
+          {login.totp &&
+            (item.viewPassword ? (
+              <CustomFieldRow label="Verification code">
+                <TotpCode secret={login.totp} />
+              </CustomFieldRow>
+            ) : (
+              <HiddenFieldRow label="Verification code" />
+            ))}
+        </FieldGroup>
+      )}
       {login.uris.length > 0 && (
-        <Card title={login.uris.length === 1 ? "Website" : "Websites"}>
-          {login.uris.map((uri, index) => {
-            const href = safeHref(uri)
-            return (
-              <div key={`${index}-${uri}`} className="flex min-h-14 items-center gap-2 px-4 py-2">
-                <span className="min-w-0 flex-1 truncate text-[14px]">{uri}</span>
-                {href && (
-                  <a
-                    href={href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={`Open ${uri}`}
-                    title="Open"
-                    className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg text-fg-muted hover:bg-hover hover:text-fg"
-                  >
-                    <ExternalLink className="size-4" />
-                  </a>
-                )}
-                <CopyButton value={uri} label="Copy website" />
-              </div>
-            )
-          })}
-        </Card>
+        <FieldGroup title={login.uris.length > 1 ? "Websites" : undefined}>
+          {login.uris.map((uri, index) => (
+            <FieldRow
+              key={`${index}-${uri}`}
+              label={login.uris.length === 1 ? "Website" : `Website ${index + 1}`}
+              value={uri}
+              kind="uri"
+              href={safeHref(uri)}
+            />
+          ))}
+        </FieldGroup>
       )}
     </>
   )
@@ -129,13 +61,13 @@ function CardFields({ item }: { item: VaultItem }) {
   if (!card) return null
   const expiry = [card.expMonth?.padStart(2, "0"), card.expYear].filter(Boolean).join(" / ")
   return (
-    <Card>
-      <Field label="Cardholder" value={card.cardholderName} />
-      <Field label="Brand" value={card.brand} copy={false} />
-      <Field label="Number" value={card.number} secret />
-      <Field label="Expiration" value={expiry} />
-      <Field label="Security code" value={card.code} secret />
-    </Card>
+    <FieldGroup>
+      <FieldRow label="Cardholder" value={card.cardholderName} />
+      <FieldRow label="Brand" value={card.brand} />
+      <FieldRow label="Number" value={card.number} kind="secret" format={groupCardNumber} />
+      <FieldRow label="Expiration" value={expiry} kind="mono" />
+      <FieldRow label="Security code" value={card.code} kind="secret" />
+    </FieldGroup>
   )
 }
 
@@ -154,24 +86,26 @@ function IdentityFields({ item }: { item: VaultItem }) {
     .join("\n")
   return (
     <>
-      <Card>
-        <Field label="Name" value={name} />
-        <Field label="Username" value={identity.username} />
-        <Field label="Company" value={identity.company} />
-      </Card>
+      {(name || identity.username || identity.company) && (
+        <FieldGroup title="Personal details">
+          <FieldRow label="Name" value={name} />
+          <FieldRow label="Username" value={identity.username} />
+          <FieldRow label="Company" value={identity.company} />
+        </FieldGroup>
+      )}
       {(identity.email || identity.phone || address) && (
-        <Card title="Contact">
-          <Field label="Email" value={identity.email} />
-          <Field label="Phone" value={identity.phone} />
-          <Field label="Address" value={address} multiline />
-        </Card>
+        <FieldGroup title="Contact">
+          <FieldRow label="Email" value={identity.email} />
+          <FieldRow label="Phone" value={identity.phone} />
+          <FieldRow label="Address" value={address} kind="multiline" />
+        </FieldGroup>
       )}
       {(identity.ssn || identity.passportNumber || identity.licenseNumber) && (
-        <Card title="Documents">
-          <Field label="Social security number" value={identity.ssn} secret />
-          <Field label="Passport number" value={identity.passportNumber} secret />
-          <Field label="License number" value={identity.licenseNumber} secret />
-        </Card>
+        <FieldGroup title="Documents">
+          <FieldRow label="Social security number" value={identity.ssn} kind="secret" />
+          <FieldRow label="Passport number" value={identity.passportNumber} kind="secret" />
+          <FieldRow label="License number" value={identity.licenseNumber} kind="secret" />
+        </FieldGroup>
       )}
     </>
   )
@@ -181,11 +115,11 @@ function SshKeyFields({ item }: { item: VaultItem }) {
   const key = item.sshKey
   if (!key) return null
   return (
-    <Card>
-      <Field label="Public key" value={key.publicKey} mono />
-      <Field label="Fingerprint" value={key.fingerprint} mono />
-      <Field label="Private key" value={key.privateKey} secret />
-    </Card>
+    <FieldGroup>
+      <FieldRow label="Public key" value={key.publicKey} kind="mono" />
+      <FieldRow label="Fingerprint" value={key.fingerprint} kind="mono" />
+      <FieldRow label="Private key" value={key.privateKey} kind="secret" />
+    </FieldGroup>
   )
 }
 
@@ -193,104 +127,203 @@ function CustomFields({ item }: { item: VaultItem }) {
   const fields = item.fields.filter((field) => field.type !== FieldType.Linked)
   if (fields.length === 0) return null
   return (
-    <Card title="Custom fields">
-      {fields.map((field, index) =>
-        field.type === FieldType.Hidden && !item.viewPassword ? (
+    <FieldGroup title="Custom fields">
+      {fields.map((field, index) => {
+        const label = field.name || "Untitled"
+        if (field.type === FieldType.Hidden && !item.viewPassword) {
           // Like the password: the value never reaches the page.
-          <Field key={index} label={field.name || "Untitled"} value="Hidden by your organization" copy={false} />
-        ) : field.type === FieldType.Boolean ? (
-          <Field
+          return <HiddenFieldRow key={index} label={label} />
+        }
+        if (field.type === FieldType.Boolean) {
+          return <FieldRow key={index} label={label} value={field.value === "true" ? "Yes" : "No"} />
+        }
+        return (
+          <FieldRow
             key={index}
-            label={field.name || "Untitled"}
-            value={field.value === "true" ? "Yes" : "No"}
-            copy={false}
-          />
-        ) : (
-          <Field
-            key={index}
-            label={field.name || "Untitled"}
+            label={label}
             value={field.value}
-            secret={field.type === FieldType.Hidden}
+            kind={field.type === FieldType.Hidden ? "secret" : "text"}
           />
         )
-      )}
-    </Card>
+      })}
+    </FieldGroup>
   )
 }
 
-function locationOf(item: VaultItem, vault: Vault): string {
+/** "Login · Università", or "Login · PoliNetwork › Admins" for an organization's item. */
+export function itemMeta(item: VaultItem, vault: Vault): string {
+  const type = typeLabels[item.type].singular
   if (item.organizationId) {
     const organization = vault.organizations.find((candidate) => candidate.id === item.organizationId)
     const collections = vault.collections
       .filter((collection) => item.collectionIds.includes(collection.id))
       .map((collection) => collection.name)
-    return [organization?.name, collections.join(", ")].filter(Boolean).join(" › ")
+    return [type, [organization?.name, collections.join(", ")].filter(Boolean).join(" › ")].filter(Boolean).join(" · ")
   }
-  return vault.folders.find((folder) => folder.id === item.folderId)?.name ?? typeLabels[item.type].singular
+  const folder = vault.folders.find((candidate) => candidate.id === item.folderId)?.name
+  return folder ? `${type} · ${folder}` : type
 }
 
-export function ItemDetail({ item, vault, actions }: { item: VaultItem; vault: Vault; actions?: ReactNode }) {
-  const body = (
+function Metadata({ item }: { item: VaultItem }) {
+  const created = typeof item.encrypted.creationDate === "string" ? item.encrypted.creationDate : null
+  const passwordChanged = item.encrypted.login?.passwordRevisionDate ?? null
+  const rows: [string, string | null][] = [
+    ["Last edited", item.revisionDate],
+    ["Password changed", passwordChanged],
+    ["Created", created],
+  ]
+  return (
+    <dl className="flex flex-col gap-1 px-1 text-[12px] text-fg-muted">
+      {rows.map(
+        ([label, value]) =>
+          value && (
+            <div key={label} className="flex gap-1.5">
+              <dt>{label}</dt>
+              <dd className="tabular-nums">{formatDateTime(value)}</dd>
+            </div>
+          )
+      )}
+    </dl>
+  )
+}
+
+interface ItemDetailProps {
+  item: VaultItem
+  vault: Vault
+  onEdit: () => void
+  onDeleted: () => void
+  /** Phone: the back button's destination ("All items", "Social") and what it does. */
+  backLabel: string
+  onBack: () => void
+  /** The item replaces the list (phone): its title is the page's `h1`. Beside the list it is an `h2`. */
+  stacked: boolean
+  /** Focus the re-prompt field when the item opens (opened with a click or Enter, not the arrow keys). */
+  focusGate: boolean
+  /** Esc inside the item: back to the list. */
+  onEscape: () => void
+}
+
+/**
+ * One item: the hero header (icon, full name, type and location, actions), its fields in cards, notes, custom fields
+ * and the item's dates. Protected items show the re-prompt in place of their values.
+ */
+export function ItemDetail({
+  item,
+  vault,
+  onEdit,
+  onDeleted,
+  backLabel,
+  onBack,
+  stacked,
+  focusGate,
+  onEscape,
+}: ItemDetailProps) {
+  const titleId = useId()
+  const [unlocked, setUnlocked] = useState(!item.reprompt)
+  const Heading = stacked ? "h1" : "h2"
+  const actions = (layout: "hero" | "bar") => (
+    <ItemActions item={item} vault={vault} unlocked={unlocked} onEdit={onEdit} onDeleted={onDeleted} layout={layout} />
+  )
+
+  const secureNote = item.type === CipherType.SecureNote
+  const body: ReactNode = (
     <>
       {item.type === CipherType.Login && <LoginFields item={item} />}
       {item.type === CipherType.Card && <CardFields item={item} />}
       {item.type === CipherType.Identity && <IdentityFields item={item} />}
       {item.type === CipherType.SshKey && <SshKeyFields item={item} />}
       {item.notes && (
-        <Card title="Notes">
-          <Field label="Notes" value={item.notes} multiline />
-        </Card>
+        // A secure note is its notes: one card, no title, so "Notes" isn't said twice.
+        <FieldGroup title={secureNote ? undefined : "Notes"}>
+          <FieldRow label="Notes" value={item.notes} kind="multiline" />
+        </FieldGroup>
       )}
       <CustomFields item={item} />
     </>
   )
 
   return (
-    <article className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-4 shell:px-8 shell:py-8">
-      <Link
-        to="/vault"
-        search={(prev) => ({ ...prev, item: undefined })}
-        className="inline-flex h-8 items-center gap-1.5 self-start rounded-lg pr-2 text-[13px] font-medium text-fg-muted hover:text-fg wide:hidden"
-      >
-        <ArrowLeft className="size-4" /> All items
-      </Link>
-      <header className="flex items-center gap-4">
-        <ItemIcon item={item} size="lg" />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h1 className="flex items-center gap-2 text-xl font-semibold">
-            <span className="truncate">{item.name}</span>
-            {item.favorite && <Star aria-label="Favorite" className="size-4 shrink-0 fill-current text-fg-subtle" />}
-          </h1>
-          <p className="truncate text-[13px] text-fg-muted">{locationOf(item, vault)}</p>
-        </div>
-      </header>
-      {actions}
+    <article
+      aria-labelledby={titleId}
+      data-item-pane
+      className="flex w-full min-w-0 flex-col"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return
+        if ((event.target as Element).closest("[role=menu], dialog")) return
+        event.preventDefault()
+        onEscape()
+      }}
+    >
+      {/* Phone: the item's own top bar, with the back button naming where it goes. */}
+      <div className="sticky top-0 z-10 box-content flex h-14 shrink-0 items-center gap-1 border-b bg-nav px-1 pt-[env(safe-area-inset-top)] shell:hidden">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label={`Back to ${backLabel}`}
+          className="inline-flex h-11 min-w-0 items-center gap-0.5 rounded-pn-3 pr-3 pl-1 text-[15px] font-medium text-accent hover:bg-hover"
+        >
+          <ChevronLeft aria-hidden className="size-5 shrink-0" />
+          <span className="truncate">{backLabel}</span>
+        </button>
+        <div className="ml-auto">{actions("bar")}</div>
+      </div>
 
-      {!item.canEdit && !item.broken && (
-        <p className="rounded-lg bg-muted px-3 py-2 text-[13px] text-fg-muted">
-          Read only: your organization lets you see this item but not change it.
-        </p>
-      )}
+      <div className="flex w-full max-w-[720px] flex-col gap-6 px-4 pt-5 pb-10 shell:px-6 shell:pt-6 wide:px-8 wide:pt-8">
+        <header className="flex flex-col gap-4 shell:flex-row shell:items-start">
+          <div className="flex min-w-0 flex-1 items-center gap-4">
+            <ItemIcon item={item} size="lg" />
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <Heading
+                id={titleId}
+                tabIndex={-1}
+                data-item-title
+                title={item.name}
+                className="line-clamp-3 text-[22px] leading-tight font-semibold [overflow-wrap:anywhere] outline-none shell:text-2xl"
+              >
+                {item.name}
+              </Heading>
+              <p className="text-[13px] text-fg-muted">{itemMeta(item, vault)}</p>
+            </div>
+          </div>
+          <div className="hidden shrink-0 shell:flex">{actions("hero")}</div>
+        </header>
 
-      {item.deletedDate && (
-        <p className="rounded-lg bg-warning-bg px-3 py-2 text-[13px] text-warning">
-          In the trash since {dateFormat.format(new Date(item.deletedDate))}.
-        </p>
-      )}
+        {item.deletedDate && (
+          <InlineAlert tone="warning">In the trash since {formatDateTime(item.deletedDate)}.</InlineAlert>
+        )}
+        {!item.canEdit && !item.broken && !item.deletedDate && (
+          <InlineAlert tone="info">Read only: your organization lets you see this item but not change it.</InlineAlert>
+        )}
 
-      {item.broken ? (
-        <p className="rounded-lg bg-danger-bg px-3 py-2 text-[13px] text-danger">
-          This item couldn't be decrypted with your keys. It may belong to an organization you no longer have access to.
-        </p>
-      ) : item.reprompt ? (
-        <RepromptGate>
-          <div className="flex flex-col gap-6">{body}</div>
-        </RepromptGate>
-      ) : (
-        body
-      )}
+        {item.broken ? (
+          <InlineAlert>
+            This item couldn't be decrypted with your keys. It may belong to an organization you no longer have access
+            to.
+          </InlineAlert>
+        ) : unlocked ? (
+          body
+        ) : (
+          <RepromptPrompt
+            onUnlocked={() => {
+              setUnlocked(true)
+              // The form that had focus is gone: continue from the first value, ready to copy.
+              requestAnimationFrame(() => {
+                const pane = document.getElementById(titleId)?.closest("article")
+                pane?.querySelector<HTMLElement>("[data-field-value]")?.focus()
+              })
+            }}
+            autoFocus={focusGate}
+          />
+        )}
 
-      <p className="px-1 text-[12px] text-fg-subtle">Last edited {dateFormat.format(new Date(item.revisionDate))}</p>
+        {canEditItem(item) && (
+          <Button onClick={onEdit} className="w-full shell:hidden">
+            <Pencil /> Edit item
+          </Button>
+        )}
+
+        <Metadata item={item} />
+      </div>
     </article>
   )
 }

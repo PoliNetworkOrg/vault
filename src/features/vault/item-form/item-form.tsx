@@ -1,13 +1,22 @@
+import { ChevronLeft, Star } from "lucide-react"
 import { useEffect, useRef } from "react"
 
-import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
-import { Dialog, DialogActions } from "@/components/ui/dialog"
+import { Button, IconButton } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/dialog"
+import { InlineAlert } from "@/components/ui/inline-alert"
+import { Kbd } from "@/components/ui/kbd"
 import { SelectField } from "@/components/ui/select-field"
 import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
 import { TextField } from "@/components/ui/text-field"
 import { TextAreaField } from "@/components/ui/textarea-field"
+import { ItemIcon } from "@/features/vault/item-icon"
+import { typeIcons } from "@/features/vault/nav"
+import { modKey } from "@/features/vault/sidebar"
 import { CipherType, type IdentityField } from "@/lib/api/types"
+import { cn } from "@/lib/cn"
+import { loadStrengthEstimator } from "@/lib/strength"
+import { toast } from "@/lib/toast"
 import type { Vault } from "@/lib/vault/decrypt"
 import type { ItemDraft } from "@/lib/vault/draft"
 import { typeLabels } from "@/lib/vault/filter"
@@ -46,12 +55,21 @@ interface ItemFormProps {
   onCancel: () => void
 }
 
-/** Creates or edits an item. State and saving live in `useItemForm`; this is only the markup. */
+/**
+ * Creates or edits an item, in the item pane's column: the name in the hero, the same cards as the item view, and a
+ * sticky footer with Cancel and Save. State and saving live in `useItemForm`; this is only the markup. Loaded lazily,
+ * with the password strength estimator, when the editor first opens.
+ */
 export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
   const form = useItemForm(target, vault)
   const blocker = useUnsavedChanges(form.dirty && form.save.status !== "saving")
   const formRef = useRef<HTMLFormElement>(null)
   const { draft, errors } = form
+
+  // The strength meter's dictionaries load in the background as soon as the editor opens.
+  useEffect(() => {
+    loadStrengthEstimator().catch((error: unknown) => console.error(error))
+  }, [])
 
   // After a refused save, move focus to the first field with an error.
   const errorCount = Object.keys(errors).length
@@ -59,9 +77,17 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
     if (errorCount > 0) formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [errorCount])
 
+  const item = target.kind === "edit" ? target.item : null
+  const type = target.kind === "edit" ? target.item.type : target.type
+  const typeName = typeLabels[type].singular
+
   async function submit() {
     const id = await form.submit()
-    if (id) onSaved(id)
+    if (!id) return
+    toast({ title: item ? "Item saved." : `${typeName} created.` })
+    onSaved(id)
+    // Back in the item view, focus goes to its title, so the next Tab starts from the top of the item.
+    requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-item-title]")?.focus())
   }
 
   // Esc cancels and Ctrl/⌘+Enter saves, from any field of the form, or when nothing has focus (after a removed
@@ -85,22 +111,33 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
     return () => document.removeEventListener("keydown", onKeyDown)
   }, [])
 
-  const item = target.kind === "edit" ? target.item : null
-  const typeName = typeLabels[target.kind === "edit" ? target.item.type : target.type].singular
-  const title = item ? `Edit ${item.name}` : `New ${typeName.toLowerCase()}`
+  const title = item ? "Edit item" : `New ${typeName.toLowerCase()}`
   const organization = item?.organizationId
     ? vault.organizations.find((candidate) => candidate.id === item.organizationId)
     : undefined
   const saving = form.save.status === "saving"
+  const TypeIcon = typeIcons[type]
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 py-4 shell:px-8 shell:py-8">
+    <div className="flex min-h-full w-full flex-col">
+      {/* Phone: the editor's own top bar. */}
+      <div className="sticky top-0 z-10 box-content flex h-14 shrink-0 items-center gap-1 border-b bg-nav px-1 pt-[env(safe-area-inset-top)] shell:hidden">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="inline-flex h-11 items-center gap-0.5 rounded-pn-3 pr-3 pl-1 text-[15px] font-medium text-accent hover:bg-hover"
+        >
+          <ChevronLeft aria-hidden className="size-5" /> Cancel
+        </button>
+        <span className="min-w-0 truncate text-[15px] font-semibold">{title}</span>
+      </div>
+
       {form.loadError ? (
-        <p role="alert" className="rounded-lg bg-danger-bg px-3 py-2 text-[13px] text-danger">
-          {form.loadError}
-        </p>
+        <div className="max-w-[720px] p-4 shell:p-6 wide:p-8">
+          <InlineAlert>{form.loadError}</InlineAlert>
+        </div>
       ) : !draft ? (
-        <p className="flex items-center gap-2 text-fg-muted">
+        <p role="status" className="flex items-center gap-2 p-4 text-fg-muted shell:p-6 wide:p-8">
           <Spinner /> Opening the item…
         </p>
       ) : (
@@ -108,122 +145,141 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
           ref={formRef}
           noValidate
           autoComplete="off"
-          aria-label={title}
+          aria-label={item ? `Edit ${item.name}` : title}
           onSubmit={(event) => {
             event.preventDefault()
             submit().catch((error: unknown) => console.error(error))
           }}
-          className="flex flex-col gap-6"
+          className="flex flex-1 flex-col"
         >
-          <header className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="min-w-0 truncate text-xl font-semibold">{title}</h1>
-            <div className="flex items-center gap-2">
-              <Button variant="ghost" onClick={onCancel}>
+          <div className="flex w-full max-w-[720px] flex-col gap-6 px-4 pt-5 pb-8 shell:px-6 shell:pt-6 wide:px-8 wide:pt-8">
+            <h1 className="sr-only shell:not-sr-only shell:text-[13px] shell:font-medium shell:text-fg-muted">
+              {title}
+            </h1>
+            <div className="flex items-start gap-4">
+              {item ? (
+                <ItemIcon item={item} size="lg" />
+              ) : (
+                <span className="grid size-14 shrink-0 place-items-center rounded-pn-5 bg-sunken text-fg-muted shadow-media">
+                  <TypeIcon aria-hidden className="size-7" />
+                </span>
+              )}
+              <div className="flex min-w-0 flex-1 flex-col gap-3">
+                <TextField
+                  label="Name"
+                  name="name"
+                  required
+                  autoFocus
+                  value={draft.name}
+                  error={errors.name}
+                  onChange={(event) => form.update((next) => void (next.name = event.target.value))}
+                  inputClassName="h-11 text-lg font-semibold pointer-fine:text-lg"
+                  {...privateInput}
+                />
+                <div className="grid grid-cols-1 gap-3 shell:grid-cols-2">
+                  <SelectField
+                    label="Folder"
+                    value={draft.folderId ?? ""}
+                    onChange={(event) => form.update((next) => void (next.folderId = event.target.value || null))}
+                  >
+                    <option value="">No folder</option>
+                    {vault.folders.map((folder) => (
+                      <option key={folder.id} value={folder.id}>
+                        {folder.name}
+                      </option>
+                    ))}
+                  </SelectField>
+                  {organization && (
+                    <div className="flex min-w-0 flex-col gap-1.5">
+                      <span className="text-[13px] font-medium">Organization</span>
+                      <p className="flex h-10 items-center truncate text-fg-muted">{organization.name}</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <IconButton
+                label={draft.favorite ? "Favorite" : "Add to favorites"}
+                pressed={draft.favorite}
+                onClick={() => form.update((next) => void (next.favorite = !next.favorite))}
+                className="mt-[26px]"
+              >
+                <Star className={cn(draft.favorite && "fill-current text-accent")} />
+              </IconButton>
+            </div>
+
+            <FormNotices form={form} />
+
+            {draft.type === CipherType.Login && (
+              <LoginSection form={form} draft={draft} viewPassword={item?.viewPassword ?? true} />
+            )}
+            {draft.type === CipherType.Card && <CardSection form={form} draft={draft} />}
+            {draft.type === CipherType.Identity && <IdentitySection form={form} draft={draft} />}
+            {draft.type === CipherType.SshKey && <SshKeySection draft={draft} />}
+
+            <Section title="Notes">
+              <TextAreaField
+                label="Notes"
+                hideLabel
+                name="notes"
+                rows={draft.type === CipherType.SecureNote ? 8 : 4}
+                value={draft.notes}
+                error={errors.notes}
+                onChange={(event) => form.update((next) => void (next.notes = event.target.value))}
+                {...privateInput}
+              />
+            </Section>
+
+            <Section title="Custom fields">
+              <CustomFieldList
+                fields={draft.fields}
+                errors={errors}
+                viewPassword={item?.viewPassword ?? true}
+                onChange={(fields) => form.update((next) => void (next.fields = fields))}
+              />
+            </Section>
+
+            <div className="rounded-pn-5 border bg-surface p-4">
+              <Switch
+                label="Ask for the master password"
+                hint="Shows, edits or deletes this item only after the master password is entered again."
+                checked={draft.reprompt}
+                onChange={(reprompt) => form.update((next) => void (next.reprompt = reprompt))}
+              />
+            </div>
+          </div>
+
+          <footer className="sticky bottom-0 mt-auto border-t bg-surface pb-[env(safe-area-inset-bottom)]">
+            <div className="flex max-w-[720px] items-center justify-end gap-2 px-4 py-3 shell:px-6 wide:px-8">
+              <p className="mr-auto hidden items-center gap-1 text-[12px] text-fg-muted pointer-fine:flex">
+                <Kbd>{modKey}</Kbd>
+                <Kbd>↵</Kbd> to save · <Kbd>Esc</Kbd> to cancel
+              </p>
+              <Button onClick={onCancel} className="max-shell:flex-1">
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" disabled={saving} aria-keyshortcuts="Control+Enter Meta+Enter">
-                {saving && <Spinner />}
-                Save
+              <Button
+                type="submit"
+                variant="primary"
+                loading={saving}
+                aria-keyshortcuts="Control+Enter Meta+Enter"
+                className="max-shell:flex-1"
+              >
+                {saving ? "Saving…" : item ? "Save item" : `Create ${typeName.toLowerCase()}`}
               </Button>
             </div>
-          </header>
-
-          <FormNotices form={form} />
-
-          <Section>
-            <TextField
-              label="Name"
-              name="name"
-              required
-              autoFocus={!item}
-              value={draft.name}
-              error={errors.name}
-              onChange={(event) => form.update((next) => void (next.name = event.target.value))}
-              {...privateInput}
-            />
-            <div className="grid grid-cols-1 gap-4 shell:grid-cols-2">
-              <SelectField
-                label="Folder"
-                value={draft.folderId ?? ""}
-                onChange={(event) => form.update((next) => void (next.folderId = event.target.value || null))}
-              >
-                <option value="">No folder</option>
-                {vault.folders.map((folder) => (
-                  <option key={folder.id} value={folder.id}>
-                    {folder.name}
-                  </option>
-                ))}
-              </SelectField>
-              {organization && (
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[13px] font-medium">Organization</span>
-                  <p className="flex h-10 items-center truncate text-fg-muted">{organization.name}</p>
-                </div>
-              )}
-            </div>
-            <Checkbox
-              label="Favorite"
-              checked={draft.favorite}
-              onChange={(event) => form.update((next) => void (next.favorite = event.target.checked))}
-            />
-            <Checkbox
-              label="Ask for the master password"
-              hint="Before showing, editing or deleting this item."
-              checked={draft.reprompt}
-              onChange={(event) => form.update((next) => void (next.reprompt = event.target.checked))}
-            />
-          </Section>
-
-          {draft.type === CipherType.Login && (
-            <LoginSection form={form} draft={draft} viewPassword={item?.viewPassword ?? true} />
-          )}
-          {draft.type === CipherType.Card && <CardSection form={form} draft={draft} />}
-          {draft.type === CipherType.Identity && <IdentitySection form={form} draft={draft} />}
-          {draft.type === CipherType.SshKey && <SshKeySection draft={draft} />}
-
-          <Section title="Notes">
-            <TextAreaField
-              label="Notes"
-              name="notes"
-              rows={5}
-              value={draft.notes}
-              error={errors.notes}
-              onChange={(event) => form.update((next) => void (next.notes = event.target.value))}
-              {...privateInput}
-            />
-          </Section>
-
-          <Section title="Custom fields">
-            <CustomFieldList
-              fields={draft.fields}
-              errors={errors}
-              viewPassword={item?.viewPassword ?? true}
-              onChange={(fields) => form.update((next) => void (next.fields = fields))}
-            />
-          </Section>
-
-          <p className="px-1 text-[12px] text-fg-subtle">
-            Press <kbd className="font-mono">Ctrl</kbd> or <kbd className="font-mono">⌘</kbd> +{" "}
-            <kbd className="font-mono">Enter</kbd> to save, <kbd className="font-mono">Esc</kbd> to cancel.
-          </p>
+          </footer>
         </form>
       )}
 
-      <Dialog
+      <ConfirmDialog
         open={blocker.status === "blocked"}
-        onClose={() => blocker.reset?.()}
-        title="Discard your changes?"
-        description="What you changed in this item hasn't been saved."
-      >
-        <DialogActions>
-          <Button autoFocus onClick={() => blocker.reset?.()}>
-            Keep editing
-          </Button>
-          <Button variant="danger" onClick={() => blocker.proceed?.()}>
-            Discard changes
-          </Button>
-        </DialogActions>
-      </Dialog>
+        onCancel={() => blocker.reset?.()}
+        onConfirm={() => blocker.proceed?.()}
+        title="Discard changes?"
+        description="Your edits to this item will be lost."
+        cancelLabel="Keep editing"
+        confirmLabel="Discard"
+      />
     </div>
   )
 }
@@ -233,32 +289,30 @@ function FormNotices({ form }: { form: ItemFormState }) {
   return (
     <>
       {form.changedElsewhere && save.status !== "conflict" && (
-        <p className="rounded-lg bg-warning-bg px-3 py-2 text-[13px] text-warning">
+        <InlineAlert tone="warning">
           This item was changed somewhere else after you started editing. Saving will fail; copy what you need first.
-        </p>
+        </InlineAlert>
       )}
       {save.status === "conflict" && (
-        <div role="alert" className="flex flex-col gap-3 rounded-lg bg-warning-bg px-3 py-3 text-[13px] text-warning">
-          <p>
-            This item was changed somewhere else since you opened it, so your changes weren't saved. Copy anything you
-            want to keep, then load the current version and edit it again.
-          </p>
-          <Button
-            size="sm"
-            className="self-start"
-            onClick={() => {
-              form.reload().catch((error: unknown) => console.error(error))
-            }}
-          >
-            Discard my changes and load the current version
-          </Button>
+        <div role="alert">
+          <InlineAlert tone="warning">
+            <p>
+              This item was changed somewhere else since you opened it, so your changes weren't saved. Copy anything you
+              want to keep, then load the current version and edit it again.
+            </p>
+            <Button
+              size="sm"
+              className="self-start"
+              onClick={() => {
+                form.reload().catch((error: unknown) => console.error(error))
+              }}
+            >
+              Discard my changes and load the current version
+            </Button>
+          </InlineAlert>
         </div>
       )}
-      {save.status === "error" && (
-        <p role="alert" className="rounded-lg bg-danger-bg px-3 py-2 text-[13px] text-danger">
-          {save.message}
-        </p>
-      )}
+      {save.status === "error" && <InlineAlert>{save.message}</InlineAlert>}
     </>
   )
 }
@@ -267,7 +321,7 @@ function LoginSection({ form, draft, viewPassword }: { form: ItemFormState; draf
   const { errors } = form
   return (
     <>
-      <Section title="Login">
+      <Section>
         <TextField
           label="Username"
           name="username"
@@ -280,6 +334,7 @@ function LoginSection({ form, draft, viewPassword }: { form: ItemFormState; draf
           <PasswordInput
             value={draft.login.password}
             error={errors["login.password"]}
+            userInputs={[draft.name, draft.login.username, ...draft.login.uris.map((uri) => uri.value)]}
             onChange={(password) => form.update((next) => void (next.login.password = password))}
           />
         ) : (
@@ -287,15 +342,16 @@ function LoginSection({ form, draft, viewPassword }: { form: ItemFormState; draf
         )}
         {viewPassword ? (
           <SecretField
-            label="Authenticator key (TOTP)"
+            label="Authenticator key"
             name="totp"
-            hint="A base32 key, an otpauth:// URI or a steam:// key."
+            hint="Paste the setup key or the otpauth:// link (steam:// keys work too)."
+            inputClassName="font-mono"
             value={draft.login.totp}
             error={errors["login.totp"]}
             onChange={(event) => form.update((next) => void (next.login.totp = event.target.value))}
           />
         ) : (
-          <LockedField label="Authenticator key (TOTP)" />
+          <LockedField label="Authenticator key" />
         )}
       </Section>
       <Section title="Websites">

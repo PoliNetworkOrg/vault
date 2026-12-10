@@ -7,7 +7,7 @@ import { PrivateKey } from "@/lib/crypto/enc-string"
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { decryptVault } from "./decrypt"
-import { matchesFilter, matchesQuery, parseFilter } from "./filter"
+import { filterCounts, matchesFilter, matchesQuery, parseFilter } from "./filter"
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
 
@@ -138,5 +138,17 @@ describe("decryptVault", () => {
     expect(ids("all", "mail.example SOMEONE")).toEqual(["personal"])
     expect(ids("all", "nothing")).toEqual([])
     expect(parseFilter("type:99")).toBe("all")
+  })
+
+  it("counts each filter the way it filters", async () => {
+    const { sync, keys } = await fixture()
+    const { items } = await decryptVault(sync, keys)
+    const counts = filterCounts(items)
+    for (const filter of ["all", "favorites", "trash", "folder:folder", "folder:none", "collection:collection"]) {
+      const parsed = parseFilter(filter)
+      expect(counts.get(parsed) ?? 0).toBe(items.filter((item) => matchesFilter(item, parsed)).length)
+    }
+    expect(counts.get(`type:${CipherType.SecureNote}`)).toBe(1)
+    expect(counts.get(`type:${CipherType.Card}`)).toBeUndefined()
   })
 })

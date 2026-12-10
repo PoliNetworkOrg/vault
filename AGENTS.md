@@ -45,5 +45,6 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 - Writes to the API must send `encryptedFor` (the user id) with items; Vaultwarden refuses items without it. Edits send
   `lastKnownRevisionDate` and are checked against the item's current revision first (`src/lib/vault/mutations.ts`):
   Vaultwarden itself only refuses a copy more than a second out of date.
-- UI follows PoliNetwork's design tokens (`--pn-*` in `src/styles.css`): one accent, borders for static surfaces,
-  shadows only for floating layers, motion only for changes the user caused.
+- UI follows [docs/design.md](docs/design.md) and PoliNetwork's design tokens (`--pn-*` in `src/styles.css`): one
+  accent, borders for static surfaces, shadows only for floating layers, motion only for changes the user caused. Update
+  the document when a rule, token or component changes.
