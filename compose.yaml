@@ -81,6 +81,18 @@ services:
     volumes:
       - ./dev/sso/proxy.conf.template:/etc/nginx/templates/default.conf.template:ro
 
+  # The production image (nginx serving the build and proxying the API): `docker compose --profile web up -d --build`,
+  # then open http://127.0.0.1:8180.
+  web:
+    profiles: [web]
+    build: .
+    environment:
+      VAULTWARDEN_UPSTREAM: http://vaultwarden:80
+    ports:
+      - "127.0.0.1:8180:8080"
+    depends_on:
+      - vaultwarden
+
 volumes:
   vaultwarden-data:
   vaultwarden-sso-data:
