@@ -7,7 +7,7 @@ import { useClearDelay } from "@/lib/clipboard-hooks"
 export function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const clearDelay = useClearDelay()
   return (
-    <Dialog open={open} onClose={onClose} title="Settings">
+    <Dialog open={open} onClose={onClose} title="Settings" closeButton>
       <SelectField
         label="Clear copied values"
         hint="Empties the clipboard this long after you copy from the vault, or sooner if the vault locks. Saved in this browser."
