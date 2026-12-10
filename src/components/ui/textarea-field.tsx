@@ -2,37 +2,33 @@ import { type ComponentProps, useId } from "react"
 
 import { cn } from "@/lib/cn"
 
+import { fieldControl, fieldLabel } from "./field"
+import { FieldMessage, describedBy } from "./field-message"
+
 interface TextAreaFieldProps extends ComponentProps<"textarea"> {
   label: string
-  hint?: string
+  hideLabel?: boolean
+  hint?: string | null
   error?: string | null
 }
 
-export function TextAreaField({ label, hint, error, className, id, ...props }: TextAreaFieldProps) {
+/** A labelled textarea that grows with its content (where the browser supports it) up to 12 lines, then scrolls. */
+export function TextAreaField({ label, hideLabel, hint, error, className, id, ...props }: TextAreaFieldProps) {
   const generated = useId()
   const inputId = id ?? generated
-  const describedBy = error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined
   return (
-    <div className={cn("flex flex-col gap-1.5", className)}>
-      <label htmlFor={inputId} className="text-[13px] font-medium text-fg">
+    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
+      <label htmlFor={inputId} className={cn(fieldLabel, hideLabel && "sr-only")}>
         {label}
       </label>
       <textarea
         id={inputId}
         aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        className="min-h-24 rounded-lg border border-line-strong bg-surface px-3 py-2 text-base text-fg placeholder:text-fg-subtle aria-invalid:border-danger-solid shell:text-sm"
+        aria-describedby={describedBy(inputId, error, hint)}
+        className={cn(fieldControl, "max-h-[calc(12lh+1rem)] min-h-24 py-2 [field-sizing:content]")}
         {...props}
       />
-      {error ? (
-        <p id={`${inputId}-error`} className="text-[13px] text-danger">
-          {error}
-        </p>
-      ) : hint ? (
-        <p id={`${inputId}-hint`} className="text-[13px] text-fg-muted">
-          {hint}
-        </p>
-      ) : null}
+      <FieldMessage id={inputId} error={error} hint={hint} />
     </div>
   )
 }

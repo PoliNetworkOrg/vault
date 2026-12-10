@@ -1,39 +1,119 @@
-import { type ComponentProps, useId } from "react"
+import { Eye, EyeOff } from "lucide-react"
+import { type ComponentProps, type KeyboardEvent, type ReactNode, type Ref, useId, useState } from "react"
 
 import { cn } from "@/lib/cn"
 
-interface TextFieldProps extends ComponentProps<"input"> {
+import { fieldControl, fieldLabel } from "./field"
+import { FieldMessage, describedBy } from "./field-message"
+
+export interface TextFieldProps extends ComponentProps<"input"> {
   label: string
-  hint?: string
+  /** Hides the visible label (the accessible name stays), for a field whose context names it. */
+  hideLabel?: boolean
+  hint?: string | null
   error?: string | null
+  /** For `type="password"`: an eye button inside the field shows and hides the value. */
+  revealable?: boolean
+  /** Says "Caps Lock is on" while it is, for master password fields. */
+  capsLockHint?: boolean
+  /** Icon buttons inside the field, at its right end (the password generator). */
+  trailing?: ReactNode
+  inputRef?: Ref<HTMLInputElement>
+  inputClassName?: string
 }
 
-export function TextField({ label, hint, error, className, id, ...props }: TextFieldProps) {
+/**
+ * A labelled text input. Errors set `aria-invalid`, draw the danger border and replace the hint under the field.
+ */
+export function TextField({
+  label,
+  hideLabel = false,
+  hint,
+  error,
+  revealable = false,
+  capsLockHint = false,
+  trailing,
+  inputRef,
+  className,
+  inputClassName,
+  id,
+  type = "text",
+  onKeyDown,
+  onKeyUp,
+  onBlur,
+  "aria-describedby": extraDescribedBy,
+  ...props
+}: TextFieldProps) {
   const generated = useId()
   const inputId = id ?? generated
-  const describedBy = error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined
+  const [revealed, setRevealed] = useState(false)
+  const [capsLock, setCapsLock] = useState(false)
+  const canReveal = revealable && type === "password"
+  const trailingCount = (canReveal ? 1 : 0) + (trailing ? 1 : 0)
+  const checkCapsLock = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (capsLockHint && "getModifierState" in event) setCapsLock(event.getModifierState("CapsLock"))
+  }
+
   return (
-    <div className={cn("flex flex-col gap-1.5", className)}>
-      <label htmlFor={inputId} className="text-[13px] font-medium text-fg">
+    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
+      <label htmlFor={inputId} className={cn(fieldLabel, hideLabel && "sr-only")}>
         {label}
       </label>
-      <input
-        id={inputId}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        // 16px on touch screens, so iOS doesn't zoom into the field.
-        className="h-10 rounded-lg border border-line-strong bg-surface px-3 text-base text-fg placeholder:text-fg-subtle aria-invalid:border-danger-solid shell:text-sm"
-        {...props}
-      />
-      {error ? (
-        <p id={`${inputId}-error`} className="text-[13px] text-danger">
-          {error}
+      <div className="relative">
+        <input
+          ref={inputRef}
+          id={inputId}
+          type={canReveal && revealed ? "text" : type}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={
+            [describedBy(inputId, error, hint), extraDescribedBy].filter(Boolean).join(" ") || undefined
+          }
+          onKeyDown={(event) => {
+            checkCapsLock(event)
+            onKeyDown?.(event)
+          }}
+          onKeyUp={(event) => {
+            checkCapsLock(event)
+            onKeyUp?.(event)
+          }}
+          onBlur={(event) => {
+            setCapsLock(false)
+            onBlur?.(event)
+          }}
+          className={cn(
+            fieldControl,
+            "h-10 pointer-coarse:h-11",
+            trailingCount === 1 && "pr-11",
+            trailingCount === 2 && "pr-20",
+            inputClassName
+          )}
+          {...props}
+        />
+        {trailingCount > 0 && (
+          <div className="absolute inset-y-0 right-1 flex items-center gap-0.5">
+            {canReveal && (
+              <button
+                type="button"
+                aria-label={revealed ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+                aria-pressed={revealed}
+                data-tooltip={revealed ? "Hide" : "Show"}
+                aria-controls={inputId}
+                onClick={() => setRevealed(!revealed)}
+                className="inline-flex size-8 items-center justify-center rounded-pn-2 text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:size-9 [&_svg]:size-4"
+              >
+                {revealed ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
+              </button>
+            )}
+            {trailing}
+          </div>
+        )}
+      </div>
+      {capsLock && !error && (
+        <p className="text-[13px] text-warning" aria-live="polite">
+          Caps Lock is on.
         </p>
-      ) : hint ? (
-        <p id={`${inputId}-hint`} className="text-[13px] text-fg-muted">
-          {hint}
-        </p>
-      ) : null}
+      )}
+      <FieldMessage id={inputId} error={error} hint={hint} />
     </div>
   )
 }
