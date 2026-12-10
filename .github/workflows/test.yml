@@ -19,6 +19,8 @@ jobs:
         image: vaultwarden/server:1.37.5
         env:
           SIGNUPS_ALLOWED: "true"
+          # A throwaway server: no volume to persist.
+          I_REALLY_WANT_VOLATILE_STORAGE: "true"
         ports:
           - 8099:80
     steps:
