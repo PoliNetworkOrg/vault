@@ -8,6 +8,7 @@ interface SelectFieldProps extends ComponentProps<"select"> {
   error?: string | null
 }
 
+/** A labelled native `<select>`, styled like `TextField`. */
 export function SelectField({ label, hint, error, className, id, children, ...props }: SelectFieldProps) {
   const generated = useId()
   const selectId = id ?? generated
@@ -21,7 +22,8 @@ export function SelectField({ label, hint, error, className, id, children, ...pr
         id={selectId}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy}
-        className="h-10 rounded-lg border border-line-strong bg-surface px-2.5 text-base text-fg aria-invalid:border-danger-solid shell:text-sm"
+        // 16px on touch screens, so iOS doesn't zoom into the field.
+        className="h-10 rounded-lg border border-line-strong bg-surface px-3 text-base text-fg aria-invalid:border-danger-solid shell:text-sm"
         {...props}
       >
         {children}
