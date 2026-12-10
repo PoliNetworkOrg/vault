@@ -8,6 +8,7 @@ import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { decryptVault } from "./decrypt"
 import { filterCounts, matchesFilter, matchesQuery, parseFilter } from "./filter"
+import { type PinStore, derivePinKey, orgKeyPin } from "./org-trust"
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
 
@@ -90,8 +91,18 @@ async function fixture() {
     userKey: await importSymmetricKey(new Uint8Array(userKey)),
     privateKey: new PrivateKey(new Uint8Array(der)),
     localPasswordHash: "",
+    pinKey: await derivePinKey(new Uint8Array(userKey)),
   }
-  return { sync, keys }
+  return { sync, keys, orgKey, publicKey }
+}
+
+function memoryStore(): PinStore & { entries: Map<string, string> } {
+  const entries = new Map<string, string>()
+  return {
+    entries,
+    get: (userId, organizationId) => entries.get(`${userId}:${organizationId}`) ?? null,
+    set: (userId, organizationId, pin) => void entries.set(`${userId}:${organizationId}`, pin),
+  }
 }
 
 describe("decryptVault", () => {
@@ -109,8 +120,53 @@ describe("decryptVault", () => {
     })
     expect(byId.shared).toMatchObject({ name: "Server notes", notes: "Ask before rebooting", broken: false })
     expect(vault.folders).toEqual([{ id: "folder", name: "Università" }])
-    expect(vault.collections).toEqual([{ id: "collection", organizationId: "org", name: "Admins" }])
-    expect(vault.organizations).toEqual([{ id: "org", name: "PoliNetwork" }])
+    expect(vault.collections).toEqual([
+      { id: "collection", organizationId: "org", name: "Admins", readOnly: false, hidePasswords: false, manage: false },
+    ])
+    expect(vault.organizations).toMatchObject([{ id: "org", name: "PoliNetwork", role: null }])
+    expect(vault.policies).toEqual([])
+  })
+
+  it("pins an organization key on first sight when its data verifies, and flags a changed key", async () => {
+    const { sync, keys, orgKey, publicKey } = await fixture()
+    const store = memoryStore()
+    const first = await decryptVault(sync, keys, store)
+    expect(first.organizations[0]).toMatchObject({ trust: { status: "trusted" }, evidence: { verified: 2, failed: 0 } })
+    expect(store.entries.get("user:org")).toBe(await orgKeyPin(keys.pinKey, "org", new Uint8Array(orgKey)))
+
+    // The server swaps in a key of its own, wrapped to the account's public key, with data it encrypted under it.
+    const swapped = node.randomBytes(64)
+    const tampered: SyncResponse = {
+      ...sync,
+      profile: {
+        ...sync.profile,
+        organizations: [
+          {
+            id: "org",
+            name: "PoliNetwork",
+            key: `4.${b64(node.publicEncrypt({ key: publicKey, oaepHash: "sha1" }, swapped))}`,
+          },
+        ],
+      },
+      collections: [{ id: "collection", organizationId: "org", name: encrypt("Admins", swapped) }],
+      ciphers: [],
+    }
+    const second = await decryptVault(tampered, keys, store)
+    expect(second.organizations[0]?.trust).toEqual({ status: "changed" })
+    expect(second.collections[0]?.name).toBe("Admins")
+    // The pin is left as it was: only the user can trust the new key.
+    expect(store.entries.get("user:org")).toBe(await orgKeyPin(keys.pinKey, "org", new Uint8Array(orgKey)))
+  })
+
+  it("doesn't pin a first sighting whose data doesn't verify", async () => {
+    const { sync, keys } = await fixture()
+    const store = memoryStore()
+    const unreadable = { ...sync, collections: [{ ...sync.collections[0]!, name: encrypt("x", node.randomBytes(64)) }] }
+    const vault = await decryptVault({ ...unreadable, ciphers: [] }, keys, store)
+    expect(vault.organizations[0]?.trust).toEqual({ status: "unverified", reason: "failed" })
+    const empty = await decryptVault({ ...sync, collections: [], ciphers: [] }, keys, store)
+    expect(empty.organizations[0]?.trust).toEqual({ status: "unverified", reason: "no-data" })
+    expect(store.entries.size).toBe(0)
   })
 
   it("marks an item it can't decrypt instead of failing the vault", async () => {
@@ -134,6 +190,8 @@ describe("decryptVault", () => {
     expect(ids("folder:folder")).toEqual(["personal"])
     expect(ids("folder:none")).toEqual(["broken"])
     expect(ids("collection:collection")).toEqual(["shared"])
+    expect(ids("my-vault")).toEqual(["broken", "personal"])
+    expect(ids("org:org")).toEqual(["shared"])
     expect(ids(`type:${CipherType.SecureNote}`)).toEqual(["shared"])
     expect(ids("all", "mail.example SOMEONE")).toEqual(["personal"])
     expect(ids("all", "nothing")).toEqual([])
@@ -144,7 +202,16 @@ describe("decryptVault", () => {
     const { sync, keys } = await fixture()
     const { items } = await decryptVault(sync, keys)
     const counts = filterCounts(items)
-    for (const filter of ["all", "favorites", "trash", "folder:folder", "folder:none", "collection:collection"]) {
+    for (const filter of [
+      "all",
+      "favorites",
+      "trash",
+      "folder:folder",
+      "folder:none",
+      "collection:collection",
+      "my-vault",
+      "org:org",
+    ]) {
       const parsed = parseFilter(filter)
       expect(counts.get(parsed) ?? 0).toBe(items.filter((item) => matchesFilter(item, parsed)).length)
     }

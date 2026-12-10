@@ -32,6 +32,8 @@ export interface SyncResponse {
   folders: Folder[]
   collections: Collection[]
   ciphers: Cipher[]
+  /** Policies of the organizations the account is a confirmed member of. Older servers may leave it out. */
+  policies?: Policy[] | null
 }
 
 export interface Profile {
@@ -48,7 +50,24 @@ export interface Organization {
   name: string
   key: string
   enabled?: boolean
+  /** The member's role (`OrganizationUserType`); Vaultwarden reports its managers as custom (4). */
+  type?: number
+  status?: number
 }
+
+/** Bitwarden's `OrganizationUserType`. */
+export const OrganizationRole = { Owner: 0, Admin: 1, User: 2, Manager: 3, Custom: 4 } as const
+
+export interface Policy {
+  id: string
+  organizationId: string
+  type: number
+  enabled: boolean
+  data?: unknown
+}
+
+/** Bitwarden's `PolicyType`, as far as this client reads it. */
+export const PolicyType = { PersonalOwnership: 5 } as const
 
 export interface Folder {
   id: string
@@ -59,7 +78,15 @@ export interface Collection {
   id: string
   organizationId: string
   name: string
+  /** This member may read the collection's items but not add, change or remove them. */
+  readOnly?: boolean
+  /** Passwords and hidden fields of the collection's items are withheld from this member. */
+  hidePasswords?: boolean
+  /** This member may manage the collection (its items' collections, among others). */
+  manage?: boolean
 }
+
+export type CipherAttachment = Open<{ id: string; fileName: string | null; key: string | null; size?: string | null }>
 
 export const CipherType = { Login: 1, SecureNote: 2, Card: 3, Identity: 4, SshKey: 5 } as const
 export type CipherType = (typeof CipherType)[keyof typeof CipherType]
@@ -123,6 +150,7 @@ export type Cipher = Open<{
   sshKey?: CipherSshKey | null
   fields?: CipherField[] | null
   passwordHistory?: CipherPasswordHistory[] | null
+  attachments?: CipherAttachment[] | null
 }>
 
 export const identityFields = [

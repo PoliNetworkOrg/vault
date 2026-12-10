@@ -6,6 +6,7 @@ import { authedFetch, getKeys } from "@/lib/session"
 
 import { type Vault, type VaultItem, cipherKey, collator, decryptCipher, ownerKey } from "./decrypt"
 import type { ItemDraft } from "./draft"
+import { orgWriteKey } from "./org-guard"
 import { buildCipherRequest } from "./payload"
 import { vaultQuery } from "./query"
 
@@ -23,9 +24,13 @@ const jsonBody = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
-/** The key that encrypts an existing item's values, resolved from its encrypted form at the moment of writing. */
+/**
+ * The key that encrypts an existing item's values, resolved from its encrypted form at the moment of writing. An
+ * organization's key only through the guardrail (`org-guard.ts`), so a changed or unconfirmed key writes nothing.
+ */
 async function keyFor(cipher: Cipher, vault: Vault) {
-  return cipherKey(cipher, await ownerKey(cipher, vault, getKeys()))
+  const owner = cipher.organizationId ? await orgWriteKey(vault, cipher.organizationId) : getKeys().userKey
+  return cipherKey(cipher, owner)
 }
 
 /** Creates a personal item. New items are encrypted with the user key (see the PR on cipher key encryption). */

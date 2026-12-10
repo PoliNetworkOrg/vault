@@ -21,7 +21,7 @@ export const PASSWORD_HISTORY_LIMIT = 5
  * the server sent, including fields this client doesn't know, goes back unchanged: dropping `archivedDate`, for one,
  * would unarchive the item.
  */
-const responseOnly = new Set([
+export const responseOnly = new Set([
   "object",
   "id",
   "edit",
@@ -54,6 +54,11 @@ export interface BuildRequestOptions {
   /** The account the item is encrypted for. Vaultwarden refuses items without it. */
   userId: string
   now: Date
+  /**
+   * Creating only: the organization the user explicitly chose in the form, with `key` its (guarded) key. Null or
+   * absent: the personal vault. Ignored for edits, which always keep the stored owner.
+   */
+  newItemOrganizationId?: string | null
 }
 
 /**
@@ -69,6 +74,7 @@ export async function buildCipherRequest({
   key,
   userId,
   now,
+  newItemOrganizationId = null,
 }: BuildRequestOptions): Promise<CipherRequest> {
   const cipher = existing?.cipher ?? null
   const original = existing?.original ?? emptyDraft(draft.type)
@@ -88,11 +94,11 @@ export async function buildCipherRequest({
   const request: CipherRequest = {
     ...(cipher ? Object.fromEntries(Object.entries(cipher).filter(([field]) => !responseOnly.has(field))) : {}),
     type: draft.type,
-    // Always the stored owner, never anything from the form. Moving an item into an organization, or creating one
-    // there, is not supported: the server knows this account's public key, so it could mint an organization key of
-    // its own and read everything encrypted to it. Keeping writes in the personal vault (or in the organization the
-    // item already belongs to) means this client never hands new data to a key the server may have chosen.
-    organizationId: cipher?.organizationId ?? null,
+    // An edit keeps the stored owner, never anything from the form: moving into an organization is a share
+    // (`share.ts`), never a side effect of an edit. A new item goes where the user explicitly chose. Either way an
+    // organization's key reaches this function only through the guardrail (`org-guard.ts`): the server knows this
+    // account's public key, so it could hand out an organization key of its own and read what is encrypted to it.
+    organizationId: cipher ? cipher.organizationId : newItemOrganizationId,
     folderId: draft.folderId,
     name,
     notes: await value(cipher?.notes, original.notes, draft.notes),

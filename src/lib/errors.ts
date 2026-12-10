@@ -1,6 +1,7 @@
 import { ApiError } from "@/lib/api/client"
 import { WeakKdfError } from "@/lib/crypto/kdf"
 import { WrongPasswordError } from "@/lib/session"
+import { UserFacingError } from "@/lib/user-error"
 
 /** What the user was doing when the error happened; picks the fallback sentence. */
 export type ErrorContext = "sign-in" | "two-factor" | "unlock" | "sync" | "save" | "action" | "send-code" | "generic"
@@ -54,6 +55,7 @@ function isNetworkFailure(error: unknown): boolean {
 export function errorMessage(error: unknown, context: ErrorContext = "generic"): string {
   if (error instanceof WrongPasswordError) return messages.wrongPassword
   if (error instanceof WeakKdfError) return messages.weakKdf
+  if (error instanceof UserFacingError) return error.message
   if (isNetworkFailure(error)) return messages.offline
 
   if (error instanceof ApiError) {

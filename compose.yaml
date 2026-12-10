@@ -5,6 +5,12 @@ services:
     image: vaultwarden/server:1.37.5
     environment:
       SIGNUPS_ALLOWED: "true"
+      # The integration tests sign in as two accounts many times. The defaults allow 10 sign-ins and 50 prelogins,
+      # then one a minute.
+      LOGIN_RATELIMIT_MAX_BURST: "1000"
+      LOGIN_RATELIMIT_SECONDS: "1"
+      UNAUTHENTICATED_RATELIMIT_MAX_BURST: "1000"
+      UNAUTHENTICATED_RATELIMIT_SECONDS: "1"
     ports:
       - "127.0.0.1:8099:80"
     volumes:

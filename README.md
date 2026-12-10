@@ -22,8 +22,10 @@ same model:
 
 - Sign in with the master password (PBKDF2 or Argon2id accounts), with two-step login through an authenticator app,
   email or YubiKey OTP.
-- Browse and search the vault: logins, cards, identities, secure notes and SSH keys, filtered by type, folder,
-  favorites, organization collection or trash.
+- Browse and search the vault: logins, cards, identities, secure notes and SSH keys, filtered by organization, nested
+  collection, My vault, type, folder, favorites or trash. Organizations and their collections come first; with one
+  organization the vault opens on it, and each device remembers the last place. Search covers the current place and
+  widens to everything in one click. Rows and items show where an item lives and what the account may do with it.
 - Item details as labelled rows: click a value to copy it (a toast says when the clipboard clears), reveal hidden
   values on request, show a password in large type, live TOTP codes and website icons.
 - Keyboard first: ↑/↓ and Enter in the list, `/` to search, Esc to go back, ⌘K / Ctrl+K for a command palette over
@@ -32,9 +34,13 @@ same model:
   Settings) and when the vault locks.
 - A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts.
 - Items from organizations, including items with their own cipher key.
+- Writes into organizations: create an item in an organization's collections, move a personal item into an
+  organization (every value encrypted again under its key, attachments included), and change an item's collections,
+  as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
+  against a server swapping the organization's key: see [AGENTS.md](AGENTS.md).
 - Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server and come back to the item
   that was open, sign out. Items marked for master password re-prompt ask for the password again.
-- Create logins, secure notes, cards and identities in the personal vault, optionally in a folder, and edit items of
+- Create logins, secure notes, cards and identities in the personal vault or an organization, optionally in a folder, and edit items of
   every type (SSH keys except their key material): name, notes, favorite, folder, master password re-prompt, custom
   fields, websites (add, remove, reorder), TOTP keys, card and identity fields. Organization items can be edited where
   the organization allows it; read-only items say so.
@@ -56,23 +62,26 @@ pnpm install
 cp .env.example .env.local
 docker compose up -d   # a disposable Vaultwarden on 127.0.0.1:8099
 pnpm seed              # a test account with sample items
+pnpm seed:org          # an organization with nested collections and a second member
 pnpm dev
 ```
 
 Open http://localhost:5173 and sign in as `tester@example.org` with the password `correct horse battery staple`.
+After `pnpm seed:org`, `member@example.org` (same password) sees the organization as a plain member: read-only Board,
+hidden passwords in Treasury, writable Social and Events, and the "Remove individual vault" policy.
 
 The dev server proxies `/api`, `/identity`, `/icons` and `/notifications` to `VAULT_PROXY_TARGET`, so the client
 talks to the server as if it were served by it. Point it at another server only with an account you can afford to
 test with.
 
-| Command                 | What it does                                                         |
-| ----------------------- | -------------------------------------------------------------------- |
-| `pnpm dev`              | Development server                                                   |
-| `pnpm build`            | Production build in `dist/`                                          |
-| `pnpm check`            | Format check, lint and type-aware checks (Vite+: Oxfmt, Oxlint)      |
-| `pnpm typecheck`        | TypeScript                                                           |
-| `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, edits) |
-| `pnpm test:integration` | Signs in to the local Vaultwarden, decrypts, creates and edits items |
+| Command                 | What it does                                                            |
+| ----------------------- | ----------------------------------------------------------------------- |
+| `pnpm dev`              | Development server                                                      |
+| `pnpm build`            | Production build in `dist/`                                             |
+| `pnpm check`            | Format check, lint and type-aware checks (Vite+: Oxfmt, Oxlint)         |
+| `pnpm typecheck`        | TypeScript                                                              |
+| `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, edits)    |
+| `pnpm test:integration` | Against the local, seeded Vaultwarden: personal and organization writes |
 
 ## Deployment
 

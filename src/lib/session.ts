@@ -8,6 +8,7 @@ import { DecryptionError, EncType, PrivateKey, decryptBytes, parseEncString } fr
 import type { Bytes } from "@/lib/crypto/encoding"
 import { type KdfConfig, deriveMasterKey, hashMasterKey, stretchMasterKey } from "@/lib/crypto/kdf"
 import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
+import { derivePinKey } from "@/lib/vault/org-trust"
 
 /**
  * What survives a reload, in sessionStorage (gone when the tab closes): tokens and the account's keys *as the server
@@ -29,6 +30,8 @@ export interface UnlockedKeys {
   privateKey: PrivateKey | null
   /** Master key hashed twice, to check a re-entered password (master password re-prompt) without the server. */
   localPasswordHash: string
+  /** Derived from the user key, for the organization key pins (`src/lib/vault/org-trust.ts`). */
+  pinKey?: CryptoKey | null
 }
 
 export type SessionStatus = "signed-out" | "locked" | "unlocked"
@@ -92,11 +95,17 @@ async function openKeys(session: StoredSession, masterKey: Bytes, password: stri
       ? await importSymmetricKey(masterKey)
       : await stretchMasterKey(masterKey)
 
-  const userKey = await importSymmetricKey(await decryptBytes(session.protectedUserKey, protectingKey))
+  const userKeyBytes = await decryptBytes(session.protectedUserKey, protectingKey)
+  const userKey = await importSymmetricKey(userKeyBytes)
   const privateKey = session.protectedPrivateKey
     ? new PrivateKey(await decryptBytes(session.protectedPrivateKey, userKey))
     : null
-  return { userKey, privateKey, localPasswordHash: await hashMasterKey(masterKey, password, 2) }
+  return {
+    userKey,
+    privateKey,
+    localPasswordHash: await hashMasterKey(masterKey, password, 2),
+    pinKey: await derivePinKey(userKeyBytes),
+  }
 }
 
 export class WrongPasswordError extends Error {

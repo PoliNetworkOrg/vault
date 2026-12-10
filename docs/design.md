@@ -325,7 +325,8 @@ nothing reads it. Leave `--pn-fg-subtle` as it is (shared), but stop using it fo
 - Colour: `--pn-fg-muted` at rest, `--pn-fg` on hover, `--pn-accent` only for the active sidebar/rail item and the
   copied check. Never colour an icon to decorate.
 - Type icons (Globe login, CreditCard card, IdCard identity, StickyNote note, KeyRound SSH key), plus
-  Folder, FolderOpen (No folder), Users (collection), Star, Trash2, Lock (re-prompt, lock), Eye/EyeOff, Copy/Check,
+  Folder, FolderOpen (No folder), Building2 (organization), FolderTree (collection), UserRound (My vault),
+  TriangleAlert (organization key changed), Star, Trash2, Lock (re-prompt, lock), Eye/EyeOff, Copy/Check,
   ExternalLink (open), Dices (generate), RefreshCw (sync, regenerate), Ellipsis (`⋯`), ChevronDown (menus),
   Search, Settings, LogOut.
 - Favicons are user data, the only multicolour marks; always in a `--pn-favicon-bg` tile with `--pn-media-ring`, so a
@@ -518,6 +519,51 @@ spelling in the UI ("Favorites", matching the API and existing copy).
   the search placeholder is "Search items"; the back link names its destination ("‹ Social").
 - `document.title` stays "PoliNetwork Vault" on every screen: item names in the title would land in browser history
   and synced tabs.
+
+### 2.12 Organizations
+
+Organizations are where PoliNetwork keeps its shared items, so they come first.
+
+- **Sidebar and drawer.** With at least one organization, the first group is "Vaults": each organization (Building2)
+  with its collections nested below by the "/" in their names (FolderTree, `collectionTree` in
+  `src/lib/vault/organizations.ts`), then "My vault" (UserRound). My vault is left out when the "Remove individual
+  vault" policy applies and it is empty. "All vaults" (All items, Favorites), Types, Folders and Trash follow. Rows with
+  children have a chevron button ("Expand Admins" / "Collapse Admins", `aria-expanded`) before the link; children
+  indent 16px a level. Expanded rows are remembered per device (`vault-nav-expanded`). An organization's count covers
+  its items; a collection's count covers its own items and those of the collections nested in it, each item once,
+  and so does its filter. Without organizations the sidebar keeps its earlier layout. The rail and the filter pills
+  show the top-level places only; the title menu (tablet) lists the whole tree, labelled with full paths.
+- **Landing.** The vault opens on the last place chosen on this device (`vault-filter:<user id>` in localStorage, ids
+  only), if it still exists; otherwise on the only organization, if there is exactly one; otherwise on All items.
+- **Rows and item.** A row shows the item's collection path at its right (FolderTree, muted, "+n" for more than one);
+  a row without a subtitle shows it under the name. The item's subtitle reads "Login · PoliNetwork · Folder". Under the
+  hero, chips say where the item lives (organization, each collection path, or "My vault" when the account has
+  organizations) and what this account may do: "Read only" or "Can edit", "Password hidden", "Can manage". Chips are
+  28px pills with a 1px border, 12px muted text, not buttons.
+- **Search scope.** The placeholder names the place ("Search PoliNetwork"). While searching a place, a line under the
+  field says "Searching Social/Instagram." with a link button "Search all items (n)", and "Searching all items. Only
+  Social/Instagram" once widened. A search with no results in the place offers the same widening as its action.
+- **Owner and collections in the item form.** New items get an Owner select beside Folder: each organization the
+  account can add to, then My vault unless the policy forbids it (the hint says "Your organization's policy keeps every
+  item in the organization."). It defaults to the current place. For an organization, a "Collections" card lists its
+  writable collections as nested checkboxes (`CollectionPicker`); the filtered collection starts ticked, at least one
+  is required ("Choose at least one collection."), and the hint says "Everyone with access to a ticked collection can
+  see the item." Collections whose passwords are hidden say so at the right. Editing shows the organization and
+  collections read-only, with a pointer to the ⋯ menu.
+- **⋯ menu.** "Move to an organization…" on personal items (once a re-prompt item is unlocked) opens a dialog: what
+  moving means (members of the chosen collections will see it; it can't be moved back), an organization select when
+  there is more than one, and the collection picker; the primary action is "Move item", the toast "Item moved to
+  {organization}.". "Collections…" on organization items the account may re-file opens the picker with the current
+  collections ticked; collections the account can't change stay ticked and disabled ("Can't change").
+- **Personal ownership policy.** Personal items stay readable; their detail shows an info alert that they can't be
+  changed here and can be moved to the organization from the ⋯ menu. New items can only go to an organization; when
+  there is nowhere to add items, New item is hidden.
+- **Changed organization key.** The organization's row shows TriangleAlert (`--pn-danger`); the list shows a danger
+  `InlineAlert` "{Organization}'s key changed since this device last saw it. Saving to {organization} is blocked." with
+  a Review button. Review opens `ChangedKeyDialog`: what happened and why it matters, a required checkbox "An owner of
+  {organization} told me they changed its key", "Keep blocking" (default) and a danger "Trust the new key". The Owner
+  select lists such an organization disabled. A key that can't be checked against existing data asks before each
+  write ("Save to {organization} anyway?" · "Trust the key and save").
 
 ---
 

@@ -7,7 +7,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 - **Nothing secret leaves the browser.** The master password, the master key and every decrypted key or value stay in
   memory. Only the server's own encrypted values (protected user key, private key) and tokens go to sessionStorage
   (`src/lib/session.ts`); decrypted data lives only in the TanStack Query cache, which is cleared on lock and sign-out
-  (`src/main.tsx`). Never persist decrypted data, add a query persister, or log values.
+  (`src/main.tsx`). localStorage holds only preferences, the last filter (ids, no names) and organization key pins
+  (HMACs that reveal nothing about the keys). Never persist decrypted data, add a query persister, or log values.
 - **Route loaders return no decrypted data.** The router keeps loader data in its match cache after a page is left,
   out of reach of the query cache's clearing. Loaders only warm the query cache (`src/routes/vault.tsx`).
 - **Decrypted values never shape a request.** EncStrings are not bound to their field, so a malicious server can swap
@@ -22,9 +23,17 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   (`src/lib/vault/payload.ts`). Never rebuild an item from the view model: passkeys, password history, URI match
   settings, linked fields, attachments, the item key and fields from newer servers would be lost. Every value is
   encrypted as a type 2 EncString with a fresh IV (`encryptString`), never type 0.
-- **No writes into organizations.** The owner of an item is taken from the stored item, never from the form. Creating
-  items in an organization or moving personal items into one is not supported: the server knows each account's
-  public key and could hand out an organization key of its own choosing.
+- **Writes into organizations only through the guardrail.** Every write that encrypts under an organization key
+  (creating an item there, moving a personal item in, editing an organization's item) gets the key from `orgWriteKey`
+  (`src/lib/vault/org-guard.ts`), never by unwrapping `profile.organizations[].key` itself. The server knows each
+  account's public key and could hand out an organization key of its own choosing, so the key is pinned per device on
+  first sight (`HMAC-SHA256(pinKey, orgId || orgKey)` in localStorage, `pinKey` derived from the user key with HKDF,
+  `src/lib/vault/org-trust.ts`) and checked again at every write. A key that differs from the pin blocks every write
+  to that organization, collection changes included, until the user deliberately trusts it; a key that doesn't open
+  the organization's existing data is "unverified" and each write asks first. Only a key that passed those checks is
+  pinned without asking. The organization and collections of a write come from the user's explicit choice in the
+  form, or from the stored item, never from decrypted or other untrusted data. Moving an item out of an organization
+  is not supported.
 - **Drafts live in React state only.** Not in storage, the URL (only `?edit=true` or `?create=<type>`) or the query
   cache; locking unmounts the form and discards them. Inputs in the item form set `autoComplete="off"` and
   `spellCheck={false}`, so typed values reach neither the browser's autofill history nor a spell-checking service.

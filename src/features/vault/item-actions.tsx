@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query"
-import { Clipboard, Ellipsis, Pencil, RotateCcw, Star, Trash2, Type } from "lucide-react"
+import { Building2, Clipboard, Ellipsis, FolderTree, Pencil, RotateCcw, Star, Trash2, Type } from "lucide-react"
 import { useCallback, useState } from "react"
 
 import { Button, IconButton } from "@/components/ui/button"
@@ -22,8 +22,10 @@ import {
   trashItem,
   updateItem,
 } from "@/lib/vault/mutations"
+import { canEditHere, canShare, itemAccess } from "@/lib/vault/organizations"
 
 import { LargeTypeDialog } from "./large-type-dialog"
+import { CollectionsDialog, ShareDialog } from "./org-dialogs"
 import { usePasswordCheck } from "./reprompt-gate"
 
 type Action = "trash" | "restore" | "delete"
@@ -126,20 +128,31 @@ export interface ItemActionsProps {
   onDeleted: () => void
   /** "hero": Edit and Restore as buttons; "bar": icons only, for the phone's top bar. */
   layout: "hero" | "bar"
+  /** The organization being looked at, the default target of "Move to an organization". */
+  preferredOrganizationId?: string | null
 }
 
 /**
  * The item's actions: the favorite toggle, Edit, and a `⋯` menu (large type, copy name, then Move to trash last); in
  * the trash, Restore and Delete permanently. Removing asks first, with the master password for protected items.
  */
-export function ItemActions({ item, vault, unlocked, onEdit, onDeleted, layout }: ItemActionsProps) {
+export function ItemActions({
+  item,
+  vault,
+  unlocked,
+  onEdit,
+  onDeleted,
+  layout,
+  preferredOrganizationId,
+}: ItemActionsProps) {
   const [confirming, setConfirming] = useState<ConfirmedAction | null>(null)
   const [largeType, setLargeType] = useState(false)
+  const [organizing, setOrganizing] = useState<"share" | "collections" | null>(null)
   const action = useItemAction(item, onDeleted)
   const favorite = useFavorite(item, vault)
   const password = usePasswordCheck()
   const inTrash = item.deletedDate !== null
-  const writable = item.canEdit && !item.broken && !inTrash
+  const writable = canEditHere(item, vault)
   const closeLargeType = useCallback(() => setLargeType(false), [])
 
   async function confirm(form: HTMLFormElement) {
@@ -162,6 +175,16 @@ export function ItemActions({ item, vault, unlocked, onEdit, onDeleted, layout }
       icon: <Clipboard aria-hidden />,
       onSelect: () => void copyValue(item.name, "Item name"),
     })
+  }
+  if (unlocked && canShare(item, vault)) {
+    menu.push({
+      label: "Move to an organization…",
+      icon: <Building2 aria-hidden />,
+      onSelect: () => setOrganizing("share"),
+    })
+  }
+  if (!inTrash && !item.broken && itemAccess(item, vault).canEditCollections) {
+    menu.push({ label: "Collections…", icon: <FolderTree aria-hidden />, onSelect: () => setOrganizing("collections") })
   }
   if (inTrash && layout === "bar" && item.canRestore) {
     menu.push({ label: "Restore", icon: <RotateCcw aria-hidden />, onSelect: () => void action.run("restore") })
@@ -278,6 +301,19 @@ export function ItemActions({ item, vault, unlocked, onEdit, onDeleted, layout }
         )}
       </ConfirmDialog>
 
+      {organizing === "share" && (
+        <ShareDialog
+          item={item}
+          vault={vault}
+          open
+          onClose={() => setOrganizing(null)}
+          preferredOrganizationId={preferredOrganizationId}
+        />
+      )}
+      {organizing === "collections" && (
+        <CollectionsDialog item={item} vault={vault} open onClose={() => setOrganizing(null)} />
+      )}
+
       {passwordValue && (
         <LargeTypeDialog
           open={largeType}
@@ -291,6 +327,6 @@ export function ItemActions({ item, vault, unlocked, onEdit, onDeleted, layout }
 }
 
 /** For the list of hero buttons on a phone: the full-width Edit under the cards. */
-export function canEditItem(item: VaultItem): boolean {
-  return item.canEdit && !item.broken && item.deletedDate === null
+export function canEditItem(item: VaultItem, vault: Vault): boolean {
+  return canEditHere(item, vault)
 }
