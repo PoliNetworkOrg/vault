@@ -69,7 +69,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     `org-trust:` + base64url(`HMAC-SHA256(namespaceKey, "pnvault org-trust namespace v1")`), with `namespaceKey`
     derived from the user key with HKDF under an info string of its own, beside `pinKey` (`derivePinKey`): the two
     never share a key. Never key trust records by `profile.id`, the email or anything else from the server. Records
-    from the old per-user-id layout, and books named under `pinKey` before the namespace key, are migrated once.
+    from the old per-user-id layout, and books named under `pinKey` before the namespace key, are migrated once: the
+    old pins are merged into the book even when the unlock created it first (the account pin), and the book then says
+    so (`legacyMigrated`). Old records are removed only after the book holding them is stored: the store's `save`
+    reports a refused write, and reads then prefer this page's copy in memory.
   - **Pins detect changes, they don't grant trust.** A key that passes the shape checks is pinned on read
     (`HMAC-SHA256(pinKey, orgId || orgKey)`). A key that differs from the pin blocks every write to that organization
     until the user deliberately trusts it (the next write then asks again).

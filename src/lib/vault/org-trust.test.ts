@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test"
 
 import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
+import { pinAccountId } from "./account-trust"
 import {
   OrgKeyChangedError,
   OrgLookalikeError,
@@ -83,11 +84,38 @@ function mapStorage(data = new Map<string, string>()): Storage & { data: Map<str
   }
 }
 
+/** `storage` refusing writes while `full()` says so, as localStorage over its quota does. */
+function quotaStorage(storage: Storage, full: () => boolean = () => true): Storage {
+  return {
+    get length() {
+      return storage.length
+    },
+    key: (index: number) => storage.key(index),
+    getItem: (key: string) => storage.getItem(key),
+    setItem: (key: string, value: string) => {
+      if (full()) throw new DOMException("quota", "QuotaExceededError")
+      storage.setItem(key, value)
+    },
+    removeItem: (key: string) => storage.removeItem(key),
+    clear: () => storage.clear(),
+  }
+}
+
 const quietly = <T>(run: () => T): T => {
   const errors = console.error
   console.error = () => undefined
   try {
     return run()
+  } finally {
+    console.error = errors
+  }
+}
+
+const quietlyAsync = async <T>(run: () => Promise<T>): Promise<T> => {
+  const errors = console.error
+  console.error = () => undefined
+  try {
+    return await run()
   } finally {
     console.error = errors
   }
@@ -170,6 +198,20 @@ describe("the account namespace", () => {
     // Nothing to move: nothing changes.
     await migrateNamespace(store, pinKey)
     expect([...storage.data.keys()]).toEqual([current])
+  })
+
+  it("keeps the former book when the current one can't be stored", async () => {
+    const userKey = node.randomBytes(64)
+    const pinKey = await derivePinKey(bytes(userKey))
+    const storage = mapStorage()
+    const former = `org-trust:${nodeFormerNamespace(userKey)}`
+    storage.data.set(former, serializeBook({ orgs: { [ORG]: { ...emptyRecord(), pin: "cGlu" } } }))
+    const full = quotaStorage(storage)
+    const store = createTrustStore(() => full)
+    await quietlyAsync(() => migrateNamespace(store, pinKey))
+    expect(storage.data.has(former)).toBe(true)
+    // This page reads the moved book from memory meanwhile.
+    expect(store.load(nodeNamespace(userKey))?.orgs[ORG]?.pin).toBe("cGlu")
   })
 
   it("can't be mistaken for a pin: the label is shorter than any pin's message", async () => {
@@ -291,6 +333,7 @@ describe("moving the old layout's pins into the namespace", () => {
         // Not in the sync: an acknowledged departure, without a name to announce.
         "gone-org": { ...emptyRecord(), pin: "gone-pin", seen: "left" },
       },
+      legacyMigrated: true,
     })
     // This account's old records are gone (the damaged one too); another account's and other keys stay.
     expect([...storage.data.keys()].sort()).toEqual([`org-key-pin:someone-else:${ORG}`, "org-trust:ns", "theme"])
@@ -300,6 +343,49 @@ describe("moving the old layout's pins into the namespace", () => {
     migrateLegacy(store, "ns", "someone-else", new Set([ORG, OTHER]))
     expect(store.load("ns")?.orgs[OTHER]?.pin).toBe("bare-pin")
     expect(storage.data.has(`org-key-pin:someone-else:${OTHER}`)).toBe(true)
+  })
+
+  it("merges into a book the unlock created first, once, the current layout's records winning", () => {
+    const storage = mapStorage(
+      new Map([
+        [`org-key-pin:user:${ORG}`, '{"pin":"compared-pin","compared":true}'],
+        [`org-key-pin:user:${OTHER}`, "old-pin"],
+      ])
+    )
+    const store = createTrustStore(() => storage)
+    const account = { pin: "account-pin", origin: "first-unlock" as const }
+    store.save("ns", { orgs: { [OTHER]: { ...emptyRecord(), pin: "new-pin" } }, account })
+    expect(migrateLegacy(store, "ns", "user", new Set([ORG, OTHER]))).toBe(true)
+    expect(store.load("ns")).toEqual({
+      orgs: {
+        [ORG]: { ...emptyRecord(), pin: "compared-pin", confirmed: "compared" },
+        [OTHER]: { ...emptyRecord(), pin: "new-pin" },
+      },
+      account,
+      legacyMigrated: true,
+    })
+    expect([...storage.data.keys()]).toEqual(["org-trust:ns"])
+    // Marked: old records that turn up later are never merged.
+    storage.data.set(`org-key-pin:user:${THIRD}`, "late-pin")
+    migrateLegacy(store, "ns", "user", new Set([ORG, OTHER, THIRD]))
+    expect(store.load("ns")?.orgs[THIRD]).toBeUndefined()
+  })
+
+  it("keeps the old records when storage refuses the book, and tries again at the next sync", () => {
+    const storage = mapStorage(new Map([[`org-key-pin:user:${ORG}`, '{"pin":"compared-pin","compared":true}']]))
+    let full = true
+    const refusing = quotaStorage(storage, () => full)
+    const store = createTrustStore(() => refusing)
+    expect(quietly(() => migrateLegacy(store, "ns", "user", new Set([ORG])))).toBe(false)
+    expect(storage.data.has(`org-key-pin:user:${ORG}`)).toBe(true)
+    // This page still reads what it recorded, from memory.
+    expect(store.load("ns")?.orgs[ORG]?.confirmed).toBe("compared")
+    full = false
+    // In memory but not stored: not marked, so the old records come over once storage takes the book.
+    const fresh = createTrustStore(() => refusing)
+    expect(migrateLegacy(fresh, "ns", "user", new Set([ORG]))).toBe(true)
+    expect(storage.data.has(`org-key-pin:user:${ORG}`)).toBe(false)
+    expect(fresh.load("ns")?.orgs[ORG]).toMatchObject({ pin: "compared-pin", confirmed: "compared" })
   })
 
   it("writes nothing when there is nothing to move", () => {
@@ -809,6 +895,53 @@ describe("observeOrganizations", () => {
     await acknowledgeOrganizations([ORG], { pinKey: account.pinKey, unwrap: async () => bytes(account.raw), store })
     const acknowledged = await observeOrganizations(store, account, "user", current)
     expect(acknowledged.organizations.get(ORG)?.renamedFrom).toBeNull()
+  })
+
+  // CR-9: every unlock pins the account's user id into the book before the first sync, so a migration that ran only
+  // into an empty namespace never ran for an upgrading user, and their pins and comparisons were silently dropped.
+  it("keeps an upgrading user's pins and comparisons: unlock, then sync", async () => {
+    const account = await keys()
+    const orgKey = node.randomBytes(64)
+    const otherKey = node.randomBytes(64)
+    // Where `main` keeps pins: org-key-pin:<user id>:<organization id>, the pin alone or with its comparison.
+    const storage = mapStorage(
+      new Map([
+        [`org-key-pin:user-1:${ORG}`, JSON.stringify({ pin: nodePin(account.raw, ORG, orgKey), compared: true })],
+        [`org-key-pin:user-1:${OTHER}`, nodePin(account.raw, OTHER, otherKey)],
+      ])
+    )
+    const store = createTrustStore(() => storage)
+    await pinAccountId(account.pinKey, "user-1", "first-unlock", store)
+    const evidence = { verified: 0, failed: 0 }
+    const result = await observeOrganizations(store, account, "user-1", [
+      { id: ORG, name: "PoliNetwork", pin: await orgKeyPin(account.pinKey, ORG, bytes(orgKey)), evidence },
+      { id: OTHER, name: "Board", pin: await orgKeyPin(account.pinKey, OTHER, bytes(otherKey)), evidence },
+    ])
+    expect(result.organizations.get(ORG)).toMatchObject({ trust: { status: "trusted" }, confirmed: "compared" })
+    expect(result.organizations.get(OTHER)).toMatchObject({ trust: { status: "trusted" }, confirmed: null })
+    expect([...storage.data.keys()]).toEqual([`org-trust:${nodeNamespace(account.raw)}`])
+    const book = store.load(nodeNamespace(account.raw))!
+    expect(book.account?.origin).toBe("first-unlock")
+    expect(book.legacyMigrated).toBe(true)
+  })
+
+  it("blocks a key the server swapped at the upgrade as changed, not a first sighting", async () => {
+    const account = await keys()
+    const orgKey = node.randomBytes(64)
+    const storage = mapStorage(new Map([[`org-key-pin:user-1:${ORG}`, nodePin(account.raw, ORG, orgKey)]]))
+    const store = createTrustStore(() => storage)
+    await pinAccountId(account.pinKey, "user-1", "first-unlock", store)
+    const forged = node.randomBytes(64)
+    const result = await observeOrganizations(store, account, "user-1", [
+      {
+        id: ORG,
+        name: "PoliNetwork",
+        pin: await orgKeyPin(account.pinKey, ORG, bytes(forged)),
+        // The server serves data under its own key: a first sighting would pin it on reading.
+        evidence: { verified: 3, failed: 0 },
+      },
+    ])
+    expect(result.organizations.get(ORG)?.trust).toEqual({ status: "changed" })
   })
 
   it("names a departed organization from its stored name", async () => {

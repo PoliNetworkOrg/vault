@@ -24,7 +24,7 @@ import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
  * - `renamedFrom`: its name before a rename, encrypted like `name`, until the user acknowledges the rename.
  *
  * Beside the organizations, `account` pins the account's user id and `itemKeys` records that the server stores item
- * keys (`account-trust.ts`).
+ * keys (`account-trust.ts`); `legacyMigrated` records that the old layout's pins were moved in (`migrateLegacy`).
  *
  * **Missing records.** The server can make storage disappear (a `Clear-Site-Data` header where the client shares its
  * origin, or simply by serving the client). A missing record therefore never means trusted: it is a first sighting,
@@ -60,6 +60,8 @@ export interface TrustBook {
   account?: AccountPin | null
   /** This device has seen the server store item keys: it never writes an item without one again (`item-key.ts`). */
   itemKeys?: true
+  /** The old layout's pins were moved into this book (`migrateLegacy`), so they are never looked at again. */
+  legacyMigrated?: true
 }
 
 const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
@@ -90,14 +92,13 @@ export async function trustNamespace(pinKey: CryptoKey): Promise<string> {
 /**
  * Moves the book from where it was kept before the namespace key (an HMAC under the pin key itself) to the current
  * namespace, once: only when the current namespace has no book yet. Both are derived from the user key, so only this
- * account's own book can come over.
+ * account's own book can come over. The former book is removed only once the current one is stored.
  */
 export async function migrateNamespace(store: TrustStore, pinKey: CryptoKey): Promise<void> {
   const [former, current] = await Promise.all([encodeNamespace(pinKey), trustNamespace(pinKey)])
   const book = store.load(former)
   if (!book) return
-  if (!store.load(current)) store.save(current, book)
-  store.remove(former)
+  if (store.load(current) || store.save(current, book)) store.remove(former)
 }
 
 export const emptyRecord = (): OrgRecord => ({
@@ -153,6 +154,7 @@ export function parseBook(stored: string | null): TrustBook | null {
       orgs,
       ...(account && { account }),
       ...("itemKeys" in parsed && parsed.itemKeys === true && { itemKeys: true as const }),
+      ...("legacyMigrated" in parsed && parsed.legacyMigrated === true && { legacyMigrated: true as const }),
     }
   } catch (error) {
     console.error(error)
@@ -177,6 +179,7 @@ export function serializeBook(book: TrustBook): string {
     orgs,
     ...(book.account && { account: book.account }),
     ...(book.itemKeys && { itemKeys: true }),
+    ...(book.legacyMigrated && { legacyMigrated: true }),
   })
 }
 
@@ -197,7 +200,12 @@ export function parseLegacyRecord(stored: string | null): { pin: string; compare
 
 export interface TrustStore {
   load(namespace: string): TrustBook | null
-  save(namespace: string, book: TrustBook): void
+  /**
+   * Writes the book. False when storage refused it (a full quota, a private window): the book is then kept in memory
+   * for this page, and reads prefer that copy, so nothing that depends on it (a removal, a migration) may treat it as
+   * stored.
+   */
+  save(namespace: string, book: TrustBook): boolean
   remove(namespace: string): void
   /** Records of the old layout for a user id: organization id → stored value. */
   legacy(userId: string): Map<string, string>
@@ -207,11 +215,16 @@ export interface TrustStore {
 /**
  * localStorage, with an in-memory copy for browsers that refuse storage (private windows): there records last only
  * until the tab closes, and the next session starts from first sightings again. Storage that works but lost records
- * (cleared by the user or by the server) is believed: those organizations are first sightings again.
+ * (cleared by the user or by the server) is believed: those organizations are first sightings again. A book whose
+ * last write storage refused (a full quota) is read from memory until a write succeeds, so this page never falls back
+ * to the older stored copy (a pin, a sticky flag it just recorded).
  */
 export function createTrustStore(storage: () => Storage | undefined = () => globalThis.localStorage): TrustStore {
   const memory = new Map<string, string>()
+  /** Keys whose last write storage refused: memory holds the newer copy. */
+  const unsaved = new Set<string>()
   const get = (key: string): string | null => {
+    if (unsaved.has(key)) return memory.get(key) ?? null
     try {
       const store = storage()
       // Storage that answers is the truth, even when it lost a record: a cleared record is a first sighting.
@@ -224,15 +237,22 @@ export function createTrustStore(storage: () => Storage | undefined = () => glob
   return {
     load: (namespace) => parseBook(get(STORAGE_PREFIX + namespace)),
     save(namespace, book) {
+      const key = STORAGE_PREFIX + namespace
       const value = serializeBook(book)
-      memory.set(STORAGE_PREFIX + namespace, value)
+      memory.set(key, value)
       try {
-        storage()?.setItem(STORAGE_PREFIX + namespace, value)
+        // Without storage at all, memory is all there is: it is the store.
+        storage()?.setItem(key, value)
+        unsaved.delete(key)
+        return true
       } catch (error) {
         console.error(error)
       }
+      unsaved.add(key)
+      return false
     },
     remove(namespace) {
+      unsaved.delete(STORAGE_PREFIX + namespace)
       memory.delete(STORAGE_PREFIX + namespace)
       try {
         storage()?.removeItem(STORAGE_PREFIX + namespace)
@@ -268,19 +288,33 @@ export function createTrustStore(storage: () => Storage | undefined = () => glob
 export const trustStore = createTrustStore()
 
 /**
- * Moves the old layout's pins into the namespace, once: only when the namespace has no book yet. The old records were
- * keyed by the user id the server sends, so the server picks which ones come over; that can only make a key look
- * changed (another account's pins don't match) or new (a first sighting, which asks before the first write), never
- * trusted. Compared keys keep their mark; other pins come over unconfirmed, so the first write after the update asks
- * once. Organizations not in the current sync come over as already acknowledged departures ("left"), without a name.
+ * Moves the old layout's pins into the namespace, once per book: the book then says so (`legacyMigrated`), and is
+ * never merged with old records again. A book may exist before the first sync that migrates (every unlock pins the
+ * account's user id first, `account-trust.ts`): the old records are merged into it, a record of the current layout
+ * winning over an old one for the same organization. The old records were keyed by the user id the server sends, so
+ * the server picks which ones come over; that can only make a key look changed (another account's pins don't match)
+ * or new (a first sighting, which asks before the first write), never trusted. Compared keys keep their mark; other
+ * pins come over unconfirmed, so the first write after the update asks once. Organizations not in the current sync
+ * come over as already acknowledged departures ("left"), without a name. The old records are removed only once the
+ * book holding them is stored.
+ *
+ * Returns whether the migration is settled: done, or nothing to do and no book to mark yet. False when storage
+ * refused the book, so the caller doesn't mark it either and the next sync tries again.
  */
-export function migrateLegacy(store: TrustStore, namespace: string, userId: string, present: ReadonlySet<string>) {
-  if (store.load(namespace)) return
+export function migrateLegacy(
+  store: TrustStore,
+  namespace: string,
+  userId: string,
+  present: ReadonlySet<string>
+): boolean {
+  const book = store.load(namespace)
+  if (book?.legacyMigrated) return true
   const legacy = store.legacy(userId)
-  const orgs: Record<string, OrgRecord> = {}
+  if (!book && legacy.size === 0) return true
+  const orgs: Record<string, OrgRecord> = { ...book?.orgs }
   for (const [id, value] of legacy) {
     const record = parseLegacyRecord(value)
-    if (!record) continue
+    if (!record || orgs[id]) continue
     orgs[id] = {
       ...emptyRecord(),
       pin: record.pin,
@@ -288,7 +322,7 @@ export function migrateLegacy(store: TrustStore, namespace: string, userId: stri
       seen: present.has(id) ? "known" : "left",
     }
   }
-  if (Object.keys(orgs).length === 0) return
-  store.save(namespace, { orgs })
-  store.removeLegacy(userId, [...legacy.keys()])
+  if (!store.save(namespace, { ...book, orgs, legacyMigrated: true })) return false
+  if (legacy.size > 0) store.removeLegacy(userId, [...legacy.keys()])
+  return true
 }

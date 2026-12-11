@@ -244,7 +244,12 @@ export async function observeOrganizations(
   current: readonly ObservedOrganization[]
 ): Promise<{ organizations: Map<string, OrgObservation>; departed: DepartedOrganization[] }> {
   const namespace = await trustNamespace(keys.pinKey)
-  migrateLegacy(store, namespace, legacyUserId, new Set(current.map((organization) => organization.id)))
+  const migrated = migrateLegacy(
+    store,
+    namespace,
+    legacyUserId,
+    new Set(current.map((organization) => organization.id))
+  )
 
   const names = new Map<string, string | null>()
   const previousNames = new Map<string, string | null>()
@@ -272,7 +277,8 @@ export async function observeOrganizations(
     const name = sealed.get(id)
     if (record && name) record.name = name
   }
-  store.save(namespace, result.book)
+  // The old layout was looked at once, here: a book written now holds whatever it had, so it is never merged again.
+  store.save(namespace, migrated ? { ...result.book, legacyMigrated: true } : result.book)
   return { organizations: result.organizations, departed: result.departed }
 }
 
