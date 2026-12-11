@@ -2,6 +2,8 @@ import { type Cipher, CipherType, type IdentityField, identityFields } from "@/l
 import { decryptOptional, decryptString } from "@/lib/crypto/enc-string"
 import type { SymmetricKey } from "@/lib/crypto/symmetric-key"
 
+import { decryptUri } from "./uri-checksum"
+
 /**
  * The editable, decrypted form of an item. It lives only in the form's React state: never in storage, the URL or the
  * query cache, so locking (which unmounts the vault page) discards it.
@@ -31,6 +33,13 @@ export interface UriDraft {
   value: string
   /** Index in the encrypted item's `login.uris`, or null for a new entry. */
   source: number | null
+  /** The stored entry's checksum verified under the item's key (`uri-checksum.ts`). Set from the encrypted item only. */
+  verified?: boolean
+  /**
+   * Restored from a version in which it had no valid checksum (`applySnapshot`): saved without one, so a value the
+   * server may have moved there is never vouched for. Typing in the entry clears it.
+   */
+  unvouched?: true
 }
 
 export interface FieldDraft {
@@ -105,9 +114,15 @@ export async function decryptDraft(cipher: Cipher, key: SymmetricKey): Promise<I
     decryptString(cipher.name, key),
     text(cipher.notes),
     Promise.all([text(login?.username), text(login?.password), text(login?.totp)]),
+    // A website whose checksum is invalid is left out, as in the item view (`uri-checksum.ts`), so saving drops it.
     Promise.all(
-      (login?.uris ?? []).map(async (entry, source) => ({ id: draftId(), value: await text(entry.uri), source }))
-    ),
+      (login?.uris ?? []).map(async (entry, source): Promise<UriDraft | null> => {
+        const { uri, integrity } = await decryptUri(entry, key)
+        return integrity === "invalid"
+          ? null
+          : { id: draftId(), value: uri ?? "", source, verified: integrity === "verified" }
+      })
+    ).then((entries) => entries.filter((entry): entry is UriDraft => entry !== null)),
     Promise.all([
       text(card?.cardholderName),
       text(card?.brand),

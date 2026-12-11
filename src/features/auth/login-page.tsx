@@ -13,6 +13,7 @@ import {
   sendEmailLoginCode,
   ssoAvailability,
 } from "@/lib/api/identity"
+import { SSO_ONLY } from "@/lib/build-config"
 import { errorMessage, messages } from "@/lib/errors"
 import { formText } from "@/lib/form"
 import { pendingInvite } from "@/lib/invite"
@@ -32,7 +33,15 @@ const codeProviders: Record<number, { name: string; label: string; hint: string;
   1: { name: "Email", label: "Verification code", hint: "The code we sent to your email address.", numeric: true },
 }
 
+/**
+ * A build with `VITE_SSO_ONLY` has no master password sign-in at all (`src/lib/build-config.ts`): whatever the server
+ * says, only single sign-on is offered, and the password form below is left out of the bundle.
+ */
 export function LoginPage() {
+  return SSO_ONLY ? <SsoSignIn /> : <PasswordSignIn />
+}
+
+function PasswordSignIn() {
   const navigate = useNavigate()
   const [attempt, setAttempt] = useState<SignInAttempt | null>(null)
   const [providers, setProviders] = useState<number[]>([])
@@ -84,12 +93,6 @@ function CredentialsStep({
   const [ssoRequired, setSsoRequired] = useState(false)
   const passwordRef = useRef<HTMLInputElement>(null)
   const sso = useSsoAvailability()
-  const [invite] = useState(pendingInvite)
-  const inviteNotice = invite && (
-    <InlineAlert tone="info">
-      Sign in to accept the invitation to {invite.organizationName || "an organization"}.
-    </InlineAlert>
-  )
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -127,24 +130,14 @@ function CredentialsStep({
     )
   }
 
-  if (sso.only || ssoRequired) {
-    return (
-      <AuthLayout
-        title="Sign in"
-        description="Sign in with your organization account, then unlock your vault with your master password. The server never sees your master password."
-      >
-        {inviteNotice}
-        <SsoButton variant="primary" />
-      </AuthLayout>
-    )
-  }
+  if (sso.only || ssoRequired) return <SsoSignIn />
 
   return (
     <AuthLayout
       title="Sign in"
       description="Your vault is decrypted in this browser. The server never sees your master password."
     >
-      {inviteNotice}
+      <InviteNotice />
       <form onSubmit={submit} className="flex flex-col gap-4">
         <TextField label="Email" name="email" type="email" autoComplete="username" required autoFocus />
         <TextField
@@ -164,6 +157,30 @@ function CredentialsStep({
         </Button>
       </form>
       {sso.enabled && <SsoButton variant="outline" />}
+    </AuthLayout>
+  )
+}
+
+/** An organization invitation opened while signed out is accepted after signing in (`src/lib/invite.ts`). */
+function InviteNotice() {
+  const [invite] = useState(pendingInvite)
+  if (!invite) return null
+  return (
+    <InlineAlert tone="info">
+      Sign in to accept the invitation to {invite.organizationName || "an organization"}.
+    </InlineAlert>
+  )
+}
+
+/** Single sign-on as the only way in: a build with `VITE_SSO_ONLY`, or a server that refuses password sign-in. */
+function SsoSignIn() {
+  return (
+    <AuthLayout
+      title="Sign in"
+      description="Sign in with your organization account, then unlock your vault with your master password. The server never sees your master password."
+    >
+      <InviteNotice />
+      <SsoButton variant="primary" />
     </AuthLayout>
   )
 }

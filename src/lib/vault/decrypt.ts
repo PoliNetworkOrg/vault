@@ -1,14 +1,26 @@
 import { type Cipher, CipherType, type IdentityField, type SyncResponse, identityFields } from "@/lib/api/types"
 import { decryptBytes, decryptOptional, decryptString } from "@/lib/crypto/enc-string"
-import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
+import { type SymmetricKey, importAuthenticatedKey, takeAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import type { UnlockedKeys } from "@/lib/session"
 
-import { type OrgKeyEvidence, type OrgKeyTrust, type PinStore, assessOrgKey, orgKeyPin, pinStore } from "./org-trust"
+import {
+  type DepartedOrganization,
+  type OrgKeyEvidence,
+  type OrgKeyTrust,
+  type OrgObservation,
+  assessOrgKey,
+  observeOrganizations,
+  orgKeyPin,
+} from "./org-trust"
+import { type TrustStore, type WriteConfirmation, trustStore } from "./org-trust-store"
+import { decryptUri } from "./uri-checksum"
 
 export interface VaultField {
   name: string
   value: string
   type: number
+  /** A linked field's target (`linkedFieldLabel`), as the server stored it; null for other fields. */
+  linkedId: number | null
 }
 
 export interface VaultItem {
@@ -33,7 +45,18 @@ export interface VaultItem {
   deletedDate: string | null
   /** The item could not be decrypted; only its id and dates are meaningful. */
   broken: boolean
-  login: { username: string | null; password: string | null; totp: string | null; uris: string[] } | null
+  login: {
+    username: string | null
+    password: string | null
+    totp: string | null
+    /** The websites, without those whose checksum is invalid (`uri-checksum.ts`). */
+    uris: string[]
+    /**
+     * Index-aligned with `uris`: the website's checksum is present and verified under the item's key. Only such a
+     * website may be sent to the server (the icon request, `iconHost`).
+     */
+    uriVerified: boolean[]
+  } | null
   card: {
     cardholderName: string | null
     brand: string | null
@@ -61,6 +84,16 @@ export interface VaultOrganization {
   evidence: OrgKeyEvidence
   /** Whether this device may encrypt for the organization: see `org-trust.ts`. */
   trust: OrgKeyTrust
+  /** The user marked the key's fingerprint phrase as compared with another member, on this device (`org-trust.ts`). */
+  compared: boolean
+  /** How the user confirmed writing with the current key on this device; null: the first write will ask. */
+  confirmed: WriteConfirmation | null
+  /** It appeared on a device that already knew other organizations, and the user hasn't acknowledged it yet. */
+  isNew: boolean
+  /** It took another organization's name (`org-trust.ts`): writes are blocked until the user reviews it. */
+  lookalike: boolean
+  /** Its name before a rename the user hasn't acknowledged yet, or null. */
+  renamedFrom: string | null
 }
 
 export interface VaultCollection {
@@ -89,6 +122,10 @@ export interface Vault {
   organizations: VaultOrganization[]
   collections: VaultCollection[]
   policies: VaultPolicy[]
+  /** Organizations this device knew that the latest sync no longer has, until the user acknowledges it. */
+  departedOrganizations: DepartedOrganization[]
+  /** The server's revision date when the vault was synced, in milliseconds (`revision.ts`); set by `vaultQuery`. */
+  revision?: number | null
 }
 
 export const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
@@ -96,7 +133,7 @@ export const collator = new Intl.Collator(undefined, { sensitivity: "base", nume
 /** The key an item's values are encrypted with: its own cipher key if it has one, else its owner's key. */
 export async function cipherKey(cipher: Cipher, ownerKey: SymmetricKey): Promise<SymmetricKey> {
   // Items with their own key (cipher key encryption) store it encrypted with the owner's key.
-  return cipher.key ? importAuthenticatedKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
+  return cipher.key ? takeAuthenticatedKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
 }
 
 /** The key of the item's owner: the account's user key, or the organization's key. */
@@ -108,7 +145,7 @@ export async function ownerKey(
   if (!cipher.organizationId) return keys.userKey
   const encrypted = vault.organizationKeys[cipher.organizationId]
   if (!encrypted || !keys.privateKey) throw new Error(`No key for organization ${cipher.organizationId}`)
-  return importAuthenticatedKey(await keys.privateKey.decrypt(encrypted))
+  return takeAuthenticatedKey(await keys.privateKey.decrypt(encrypted))
 }
 
 export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Promise<VaultItem> {
@@ -123,13 +160,20 @@ export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Pro
           text(cipher.login.username),
           text(cipher.login.password),
           text(cipher.login.totp),
-          Promise.all((cipher.login.uris ?? []).map((entry) => text(entry.uri))),
-        ]).then(([username, password, totp, uris]) => ({
-          username,
-          password,
-          totp,
-          uris: uris.filter((uri): uri is string => Boolean(uri)),
-        }))
+          Promise.all((cipher.login.uris ?? []).map((entry) => decryptUri(entry, key))),
+        ]).then(([username, password, totp, decrypted]) => {
+          const kept = decrypted.filter(
+            (entry): entry is { uri: string; integrity: "verified" | "unchecked" } =>
+              Boolean(entry.uri) && entry.integrity !== "invalid"
+          )
+          return {
+            username,
+            password,
+            totp,
+            uris: kept.map((entry) => entry.uri),
+            uriVerified: kept.map((entry) => entry.integrity === "verified"),
+          }
+        })
       : null,
     cipher.card
       ? Promise.all([
@@ -166,6 +210,7 @@ export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Pro
         name: (await text(field.name)) ?? "",
         value: (await text(field.value)) ?? "",
         type: field.type,
+        linkedId: typeof field.linkedId === "number" ? field.linkedId : null,
       }))
     ),
   ])
@@ -193,7 +238,9 @@ function baseItem(cipher: Cipher): VaultItem {
     organizationId: cipher.organizationId,
     collectionIds: cipher.collectionIds ?? [],
     reprompt: cipher.reprompt === 1,
-    viewPassword: cipher.viewPassword ?? true,
+    // Only an organization withholds passwords: on a personal item the server can't hide a value from its owner, so
+    // everything a move hands over is shown (`share-guard.ts`).
+    viewPassword: cipher.organizationId ? (cipher.viewPassword ?? true) : true,
     canEdit: cipher.edit ?? true,
     canDelete: (cipher.edit ?? true) && cipher.permissions?.delete !== false,
     canRestore: (cipher.edit ?? true) && cipher.permissions?.restore !== false,
@@ -211,13 +258,18 @@ function baseItem(cipher: Cipher): VaultItem {
 
 /**
  * Decrypts a sync response. One item that fails to decrypt is marked `broken` instead of failing the whole vault.
- * Each organization key is checked against its pin and the organization's data (`org-trust.ts`); a first sighting
- * that passes the shape checks is pinned in `store`.
+ * Each organization key is checked against this device's records and the organization's data (`org-trust.ts`), and
+ * the sync's organizations are recorded in `store`.
  */
-export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys, store: PinStore = pinStore): Promise<Vault> {
+export async function decryptVault(
+  sync: SyncResponse,
+  keys: UnlockedKeys,
+  store: TrustStore = trustStore
+): Promise<Vault> {
   const orgKeys = new Map<string, SymmetricKey>()
   const orgPins = new Map<string, string>()
-  const organizationKeys: Vault["organizationKeys"] = {}
+  // Keyed by ids the server chooses: no prototype, so an organization id of "constructor" finds no key.
+  const organizationKeys = Object.create(null) as Vault["organizationKeys"]
 
   await Promise.all(
     sync.profile.organizations.map(async (organization) => {
@@ -225,8 +277,12 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys, store
       if (!keys.privateKey || !organization.key) return
       try {
         const raw = await keys.privateKey.decrypt(organization.key)
-        orgKeys.set(organization.id, await importAuthenticatedKey(raw))
-        if (keys.pinKey) orgPins.set(organization.id, await orgKeyPin(keys.pinKey, organization.id, raw))
+        try {
+          orgKeys.set(organization.id, await importAuthenticatedKey(raw))
+          if (keys.pinKey) orgPins.set(organization.id, await orgKeyPin(keys.pinKey, organization.id, raw))
+        } finally {
+          raw.fill(0)
+        }
       } catch (error) {
         console.error(error)
       }
@@ -292,19 +348,37 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys, store
   for (const { collection, verified } of collections) tally(collection.organizationId, verified)
   for (const item of items) if (item.organizationId) tally(item.organizationId, !item.broken)
 
-  const organizations = sync.profile.organizations.map((organization): VaultOrganization => {
-    const orgEvidence = evidence.get(organization.id) ?? { verified: 0, failed: 0 }
-    const pin = orgPins.get(organization.id) ?? null
-    const stored = store.get(sync.profile.id, organization.id)
-    const trust = assessOrgKey(pin, stored, orgEvidence)
-    // Trust on first use: only a key whose shape checks passed is pinned without asking.
-    if (pin !== null && stored === null && trust.status === "trusted") store.set(sync.profile.id, organization.id, pin)
+  const observed = sync.profile.organizations.map((organization) => ({
+    id: organization.id,
+    name: organization.name,
+    pin: orgPins.get(organization.id) ?? null,
+    evidence: evidence.get(organization.id) ?? { verified: 0, failed: 0 },
+  }))
+  // Without a pin key (it can't happen after an unlock) nothing is recorded and no key can be written with.
+  const { organizations: observations, departed } = keys.pinKey
+    ? await observeOrganizations(store, { pinKey: keys.pinKey, userKey: keys.userKey }, sync.profile.id, observed)
+    : { organizations: new Map<string, OrgObservation>(), departed: [] }
+
+  const organizations = sync.profile.organizations.map((organization, index): VaultOrganization => {
+    const { pin, evidence: orgEvidence } = observed[index]!
+    const observation = observations.get(organization.id) ?? {
+      trust: assessOrgKey(null, null, orgEvidence),
+      confirmed: null,
+      isNew: false,
+      lookalike: false,
+      renamedFrom: null,
+    }
     return {
       id: organization.id,
       name: organization.name,
       role: typeof organization.type === "number" ? organization.type : null,
       evidence: orgEvidence,
-      trust,
+      trust: pin === null ? { status: "unavailable" } : observation.trust,
+      compared: observation.confirmed === "compared",
+      confirmed: observation.confirmed,
+      isNew: observation.isNew,
+      lookalike: observation.lookalike,
+      renamedFrom: observation.renamedFrom,
     }
   })
 
@@ -321,6 +395,7 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys, store
       type: policy.type,
       enabled: policy.enabled,
     })),
+    departedOrganizations: departed,
   }
 }
 

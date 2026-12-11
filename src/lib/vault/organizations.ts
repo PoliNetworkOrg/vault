@@ -34,9 +34,19 @@ export function writableCollections(vault: Pick<Vault, "collections">, organizat
   return vault.collections.filter((collection) => collection.organizationId === organizationId && !collection.readOnly)
 }
 
-/** The key's trust allows writing, at least after a confirmation (unverified keys). */
+/**
+ * The organization may be written to, at least after the first-write confirmation: its key is usable and didn't
+ * change, and it isn't a look-alike waiting for review (`org-trust.ts`).
+ */
 export function keyAllowsWrites(organization: VaultOrganization): boolean {
-  return organization.trust.status === "trusted" || organization.trust.status === "unverified"
+  return (
+    (organization.trust.status === "trusted" || organization.trust.status === "unverified") && !organization.lookalike
+  )
+}
+
+/** The user confirmed writing to the organization on this device, and its key and name raise no doubt. */
+export function confirmedHere(organization: VaultOrganization): boolean {
+  return organization.trust.status === "trusted" && organization.confirmed !== null && !organization.lookalike
 }
 
 /** Organizations a new item, or a personal one being moved, can go to: a writable collection and a usable key. */
@@ -45,15 +55,17 @@ export function targetOrganizations(vault: Pick<Vault, "organizations" | "collec
 }
 
 export interface ItemOwner {
-  /** null: the personal vault. */
-  organizationId: string | null
+  /** null: the personal vault; undefined: not chosen yet, the user has to pick an organization. */
+  organizationId: string | null | undefined
   collectionIds: string[]
 }
 
 /**
  * Where a new item goes by default: the scope being looked at. A collection's or an organization's filter puts it
  * there (in the filtered collection, or the organization's only writable one); the personal vault's filters put it
- * there unless a policy forbids personal items, in which case it goes to the first organization that takes it.
+ * there unless a policy forbids personal items. The policy comes from the server, unauthenticated, so it never picks
+ * an organization by itself: the item goes to the one organization the user confirmed on this device if there is
+ * exactly one, otherwise the user chooses (`organizationId: undefined`).
  */
 export function defaultOwner(vault: Pick<Vault, "organizations" | "collections" | "policies">, filter: VaultFilter) {
   const restricted = personalOwnershipRestricted(vault)
@@ -79,8 +91,10 @@ export function defaultOwner(vault: Pick<Vault, "organizations" | "collections" 
     if (targets.some((organization) => organization.id === id)) return inOrganization(id)
   }
   if (!restricted) return { organizationId: null, collectionIds: [] } satisfies ItemOwner
-  const first = targets[0]
-  return first ? inOrganization(first.id) : null
+  if (targets.length === 0) return null
+  const confirmed = targets.filter(confirmedHere)
+  const only = confirmed.length === 1 ? confirmed[0] : undefined
+  return only ? inOrganization(only.id) : ({ organizationId: undefined, collectionIds: [] } satisfies ItemOwner)
 }
 
 export interface ItemAccess {

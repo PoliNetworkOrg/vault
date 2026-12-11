@@ -1,4 +1,5 @@
-import { type Bytes, base64ToBytes, bytesToBase64, bytesToUtf8, concatBytes, utf8ToBytes } from "./encoding"
+import { accountFingerprint } from "./account-fingerprint"
+import { type Bytes, base64ToBytes, bytesToBase64, bytesToText, concatBytes, utf8ToBytes } from "./encoding"
 import type { SymmetricKey } from "./symmetric-key"
 
 /**
@@ -20,6 +21,13 @@ export type ParsedEncString =
   | { type: typeof EncType.Rsa2048OaepSha256 | typeof EncType.Rsa2048OaepSha1; data: Bytes }
 
 export class DecryptionError extends Error {}
+
+/**
+ * The value opened (its MAC verified), but it isn't UTF-8 text, as every value a client encrypts as text is
+ * (`bytesToText`): it holds something else, such as a key a malicious server moved there. Treated like a value that
+ * doesn't open.
+ */
+export class NotTextError extends DecryptionError {}
 
 export function parseEncString(value: string): ParsedEncString {
   const dot = value.indexOf(".")
@@ -72,8 +80,11 @@ export async function decryptBytes(value: string, key: SymmetricKey): Promise<By
   }
 }
 
+/** Decrypts a text value: MAC verified, then decoded as strict UTF-8 (`NotTextError` when it isn't text). */
 export async function decryptString(value: string, key: SymmetricKey): Promise<string> {
-  return bytesToUtf8(await decryptBytes(value, key))
+  const text = bytesToText(await decryptBytes(value, key))
+  if (text === null) throw new NotTextError("The decrypted value isn't UTF-8 text")
+  return text
 }
 
 /** Decrypts a value that may be absent, as most optional cipher fields are. */
@@ -125,6 +136,11 @@ export class PrivateKey {
       this.#imported.set(hash, key)
     }
     return key
+  }
+
+  /** The account's fingerprint phrase (`account-fingerprint.ts`), from the public half of this key. */
+  fingerprint(userId: string): Promise<string[]> {
+    return accountFingerprint(userId, this.#der)
   }
 
   async decrypt(value: string): Promise<Bytes> {

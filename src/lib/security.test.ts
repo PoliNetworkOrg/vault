@@ -47,7 +47,7 @@ function login(uri: string, extra: Partial<VaultItem> = {}): VaultItem {
     revisionDate: "2026-12-01T10:00:00Z",
     deletedDate: null,
     broken: false,
-    login: { username: "someone", password: "hunter2", totp: "JBSWY3DPEHPK3PXP", uris: [uri] },
+    login: { username: "someone", password: "hunter2", totp: "JBSWY3DPEHPK3PXP", uris: [uri], uriVerified: [true] },
     card: null,
     identity: null,
     sshKey: null,
@@ -84,7 +84,7 @@ describe("icon requests (H1)", () => {
   it("skips a website equal to another value of the item, as a swapped-in secret would be", () => {
     const item = login("example.org")
     expect(iconHost({ ...item, login: { ...item.login!, password: "example.org" } })).toBeNull()
-    expect(iconHost({ ...item, fields: [{ name: "PIN", value: "Example.org", type: 1 }] })).toBeNull()
+    expect(iconHost({ ...item, fields: [{ name: "PIN", value: "Example.org", type: 1, linkedId: null }] })).toBeNull()
   })
 
   it("skips app URIs", () => {
@@ -124,11 +124,19 @@ describe("drafts stay out of the URL", () => {
 describe("KDF settings from the server (M3)", () => {
   it.each([
     { type: KdfType.Pbkdf2, iterations: 5000 },
+    { type: KdfType.Pbkdf2, iterations: 100_000 },
+    { type: KdfType.Pbkdf2, iterations: 599_999 },
     { type: KdfType.Pbkdf2, iterations: 1e15 },
     { type: KdfType.Pbkdf2, iterations: 600000.5 },
     { type: KdfType.Argon2id, iterations: 3, memory: 1048576, parallelism: 4 },
     { type: KdfType.Argon2id, iterations: 3, memory: 64, parallelism: 0 },
     { type: KdfType.Argon2id, iterations: 11, memory: 64, parallelism: 4 },
+    // Below the floors: a server asking for these could brute-force the hash it receives.
+    { type: KdfType.Argon2id, iterations: 3, memory: 15, parallelism: 4 },
+    { type: KdfType.Argon2id, iterations: 3, memory: 1, parallelism: 4 },
+    { type: KdfType.Argon2id, iterations: 1, memory: 64, parallelism: 4 },
+    { type: KdfType.Argon2id, iterations: 3, memory: 64, parallelism: 17 },
+    { type: KdfType.Argon2id, iterations: 3, memory: 16.5, parallelism: 4 },
   ] as const)("refuses %o", (kdf) => {
     expect(() => assertKdfStrength(kdf)).toThrow(WeakKdfError)
   })
@@ -136,6 +144,15 @@ describe("KDF settings from the server (M3)", () => {
   it("accepts the defaults", () => {
     expect(() => assertKdfStrength({ type: KdfType.Pbkdf2, iterations: 600000 })).not.toThrow()
     expect(() => assertKdfStrength({ type: KdfType.Argon2id, iterations: 3, memory: 64, parallelism: 4 })).not.toThrow()
+  })
+
+  it("accepts Argon2id at the edges of its range", () => {
+    for (const kdf of [
+      { iterations: 2, memory: 16, parallelism: 1 },
+      { iterations: 10, memory: 1024, parallelism: 16 },
+    ]) {
+      expect(() => assertKdfStrength({ type: KdfType.Argon2id, ...kdf })).not.toThrow()
+    }
   })
 
   it("refuses an unknown KDF type instead of falling back to PBKDF2", () => {

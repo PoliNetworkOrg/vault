@@ -48,8 +48,21 @@ jobs:
       - name: Integration test
         run: |
           until curl -sf http://127.0.0.1:8099/alive; do sleep 1; done
-          pnpm seed
-          pnpm seed:org
           pnpm test:integration
       - name: Build
         run: pnpm build
+
+  image:
+    name: Image headers against a hostile upstream
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: "package.json"
+      - name: Build the image as published
+        run: docker build -t vault:ci .
+      - name: Test its nginx against a hostile upstream
+        run: node scripts/test-image.mjs
+        env:
+          VAULT_IMAGE: vault:ci

@@ -1,0 +1,34 @@
+# Weekly updates, one pull request per ecosystem, for releases at least a week old (as pnpm's minimumReleaseAge).
+# Base images are pinned by digest in the Dockerfile and actions by commit SHA in the workflows; Dependabot updates
+# the pins along with the version comments.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      docker:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]

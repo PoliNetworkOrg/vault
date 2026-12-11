@@ -3,13 +3,29 @@ export type Bytes = Uint8Array<ArrayBuffer>
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+const strictDecoder = new TextDecoder("utf-8", { fatal: true })
 
 export function utf8ToBytes(text: string): Bytes {
   return encoder.encode(text)
 }
 
+/** Lenient: bytes that aren't UTF-8 become U+FFFD. For data that isn't a vault value (a token's claims, a file). */
 export function bytesToUtf8(bytes: Bytes): string {
   return decoder.decode(bytes)
+}
+
+/**
+ * Strict: the text, or null when the bytes aren't UTF-8. Every Bitwarden client encrypts text as UTF-8 (JavaScript's
+ * `TextEncoder`, Rust's `String` and .NET's encoder all write valid UTF-8 whatever the input), so a value that isn't
+ * was put there by something else: key material, for one, which is valid UTF-8 with negligible probability.
+ */
+export function bytesToText(bytes: Bytes): string | null {
+  try {
+    return strictDecoder.decode(bytes)
+  } catch {
+    // A TypeError that says only that the bytes aren't UTF-8.
+    return null
+  }
 }
 
 export function base64ToBytes(base64: string): Bytes {

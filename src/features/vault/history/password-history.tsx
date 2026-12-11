@@ -76,7 +76,31 @@ export function PasswordHistoryList({ item, vault }: { item: VaultItem; vault: V
     }
   }
 
-  const restorable = canRestoreHere(item, vault)
+  return (
+    <PasswordHistoryRows
+      item={item}
+      entries={entries}
+      restorable={canRestoreHere(item, vault)}
+      pending={pending}
+      onRestore={(index, entry, target) => void restore(index, entry, target)}
+    />
+  )
+}
+
+/** The rows of the password history, every value behind Show like any secret. */
+export function PasswordHistoryRows({
+  item,
+  entries,
+  restorable,
+  pending,
+  onRestore,
+}: {
+  item: VaultItem
+  entries: PasswordHistoryEntry[]
+  restorable: boolean
+  pending: number | null
+  onRestore: (index: number, entry: PasswordHistoryEntry, target: RestoreTarget) => void
+}) {
   return (
     <dl className="divide-y">
       {entries.map((entry, index) => {
@@ -103,7 +127,7 @@ export function PasswordHistoryList({ item, vault }: { item: VaultItem; vault: V
                 <IconButton
                   label={`Restore this ${target.kind === "password" ? "password" : "value"}`}
                   disabled={pending !== null}
-                  onClick={() => void restore(index, entry, target)}
+                  onClick={() => onRestore(index, entry, target)}
                 >
                   <RotateCcw />
                 </IconButton>

@@ -14,7 +14,8 @@
     "check:fix": "vp check --fix",
     "seed": "node scripts/seed.mjs",
     "seed:org": "node scripts/seed-org.mjs",
-    "test:integration": "VAULT_TEST_SERVER=${VAULT_TEST_SERVER:-http://127.0.0.1:8099} VAULT_TEST_EMAIL=tester@example.org VAULT_TEST_MEMBER_EMAIL=member@example.org VAULT_TEST_PASSWORD=\"correct horse battery staple\" vp test run src/lib/integration.test.ts src/lib/org.integration.test.ts"
+    "test:image": "node scripts/test-image.mjs",
+    "test:integration": "node scripts/test-integration.mjs"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",
@@ -43,5 +44,5 @@
   "engines": {
     "node": ">=24.7"
   },
-  "packageManager": "pnpm@10.8.1"
+  "packageManager": "pnpm@10.34.9+sha512.f49b5a8ea0fdedb44bb3c0c1d6575092a53c2950d95b7ad15df11f17974877a2de3a01c07e934e9b28ce716e51c09a94962c7306d09be2e1e4b18a8c8762fd32"
 }

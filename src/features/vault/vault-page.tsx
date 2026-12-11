@@ -1,4 +1,4 @@
-import { useSuspenseQuery } from "@tanstack/react-query"
+import { useQueryClient, useSuspenseQuery } from "@tanstack/react-query"
 import { getRouteApi } from "@tanstack/react-router"
 import { SearchX } from "lucide-react"
 import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
@@ -18,13 +18,15 @@ import type { CreatableType } from "@/lib/vault/draft"
 import { NO_FOLDER, type VaultFilter, filterPredicate, matchesQuery } from "@/lib/vault/filter"
 import { canEditHere, defaultOwner } from "@/lib/vault/organizations"
 import { vaultQuery } from "@/lib/vault/query"
+import { REVISION_POLL_MS, checkRevision, pruneDetachedQueries } from "@/lib/vault/revision"
 
 import { ItemDetail } from "./item-detail"
 import { ItemList, type OpenedBy } from "./item-list"
 import { rememberVaultLocation } from "./last-location"
 import { filterLabel } from "./nav"
 import { landingFilter, rememberFilter } from "./nav-memory"
-import { OrgKeyAlerts } from "./org-key"
+import { OrgKeyDialog } from "./org-fingerprint"
+import { OrgKeyAlerts, OrgWriteConfirmHost } from "./org-key"
 import { RepromptGate } from "./reprompt-gate"
 import { VaultShellContext } from "./shell-context"
 import { ShortcutsDialog } from "./shortcuts-dialog"
@@ -78,6 +80,7 @@ export function VaultPage() {
   const searchEverywhere = widened.on && widened.filter === filter
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [orgKeyId, setOrgKeyId] = useState<string | null>(null)
   const [navOpen, setNavOpen] = useState(false)
   const [openedBy, setOpenedBy] = useState<OpenedBy | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -194,6 +197,42 @@ export function VaultPage() {
     return () => window.removeEventListener("focus", onFocus)
   }, [refetch])
 
+  // While the tab is visible, the server is asked every 90 seconds whether anything changed: a newer revision syncs
+  // (once no form is open), and a session the server ended signs out (`revision.ts`). So removal from an organization,
+  // or "Sign out everywhere" on another device, reaches a tab that stays in front.
+  const revision = useRef(vault.revision)
+  revision.current = vault.revision
+  useEffect(() => {
+    let lastCheck = Date.now()
+    let running = false
+    const check = () => {
+      if (running || document.visibilityState !== "visible") return
+      running = true
+      lastCheck = Date.now()
+      checkRevision(revision.current)
+        .then((result) => {
+          if (result === "changed" && !latest.current.busy) return refetch()
+        })
+        .catch((caught: unknown) => console.error(caught))
+        .finally(() => {
+          running = false
+        })
+    }
+    const timer = window.setInterval(check, REVISION_POLL_MS)
+    const onVisible = () => {
+      if (Date.now() - lastCheck >= REVISION_POLL_MS) check()
+    }
+    document.addEventListener("visibilitychange", onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", onVisible)
+    }
+  }, [refetch])
+
+  // What a sync took away (an organization the account left, an item deleted elsewhere) leaves no history behind.
+  const queryClient = useQueryClient()
+  useEffect(() => pruneDetachedQueries(queryClient, vault), [queryClient, vault])
+
   // ⌘K / Ctrl+K opens the palette from anywhere; `?` opens the shortcuts outside a field.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -240,6 +279,7 @@ export function VaultPage() {
       openPalette: () => setPaletteOpen(true),
       openNav: () => setNavOpen(true),
       openShortcuts: () => setShortcutsOpen(true),
+      openOrgKey: (organizationId: string) => setOrgKeyId(organizationId),
       sync,
       syncing: isFetching,
       syncedAt: dataUpdatedAt,
@@ -384,6 +424,8 @@ export function VaultPage() {
       )}
       <NavDrawer vault={vault} filter={filter} open={navOpen} onClose={() => setNavOpen(false)} />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <OrgKeyDialog vault={vault} organizationId={orgKeyId} onClose={() => setOrgKeyId(null)} />
+      <OrgWriteConfirmHost />
     </VaultShellContext.Provider>
   )
 }

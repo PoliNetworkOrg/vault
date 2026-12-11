@@ -6,12 +6,11 @@ import { getKeys } from "@/lib/session"
 import { type Vault, type VaultItem, cipherKey, ownerKey } from "@/lib/vault/decrypt"
 import { type CreatableType, type ItemDraft, decryptDraft, draftChanged, emptyDraft } from "@/lib/vault/draft"
 import { ConflictError, type SavedEdit, createItem, storeCipher, updateItem } from "@/lib/vault/mutations"
+import { WriteCancelledError } from "@/lib/vault/org-trust"
 import { createOrgItem } from "@/lib/vault/org-writes"
 import type { ItemOwner } from "@/lib/vault/organizations"
 import { vaultQuery } from "@/lib/vault/query"
 import { type DraftErrors, validateDraft } from "@/lib/vault/validate"
-
-import { WriteCancelledError } from "../org-key"
 
 /**
  * What the form edits: an existing item, or a new one of a type. A new item's owner starts as the scope being looked
@@ -20,9 +19,6 @@ import { WriteCancelledError } from "../org-key"
 export type FormTarget =
   | { kind: "edit"; item: VaultItem }
   | { kind: "create"; type: CreatableType; folderId: string | null; owner: ItemOwner | null }
-
-/** Runs a write, asking the user first when it meets an unverified organization key (`useGuardedWrite`). */
-export type GuardedRun = <T>(write: () => Promise<T>) => Promise<T>
 
 interface Loaded {
   /** The item as it was when the form opened. Saving builds on this copy, never a newer one from a later sync. */
@@ -41,7 +37,7 @@ export type SaveState =
  * The state and logic of the item form, apart from its markup. The draft is plain React state: it never reaches
  * storage, the URL or the query cache, and it is gone when the form unmounts (locking unmounts the whole vault).
  */
-export function useItemForm(target: FormTarget, vault: Vault, run: GuardedRun = (write) => write()) {
+export function useItemForm(target: FormTarget, vault: Vault) {
   const queryClient = useQueryClient()
   const [loaded, setLoaded] = useState<Loaded | null>(() => {
     if (target.kind === "edit") return null
@@ -84,6 +80,9 @@ export function useItemForm(target: FormTarget, vault: Vault, run: GuardedRun = 
   const errors: DraftErrors = useMemo(() => {
     if (!loaded) return {}
     const found = validateDraft(loaded.draft, isEdit ? loaded.original : null)
+    if (!isEdit && owner && owner.organizationId === undefined) {
+      found["owner.organization"] = "Choose where to save the item."
+    }
     if (!isEdit && owner?.organizationId && owner.collectionIds.length === 0) {
       found["owner.collections"] = "Choose at least one collection."
     }
@@ -116,18 +115,19 @@ export function useItemForm(target: FormTarget, vault: Vault, run: GuardedRun = 
     if (!loaded || save.status === "saving") return null
     setSubmitted(true)
     if (Object.keys(errors).length > 0) return null
-    if (!loaded.item && !owner) return null
+    // An owner not chosen yet never falls back to the personal vault.
+    if (!loaded.item && (!owner || owner.organizationId === undefined)) return null
     setSave({ status: "saving" })
     try {
       const { item, original, draft: current } = loaded
       const organizationId = owner?.organizationId
-      // Both go through the organization key guardrail: an edit of an organization's item (and its version
-      // history file) in `updateItem`, a new item in `createOrgItem`.
-      const edit = item ? await run(() => updateItem(item, original, current, vault)) : null
+      // Both go through the organization key guardrail, which asks before the first write to an organization: an
+      // edit of an organization's item (and its version history file) in `updateItem`, a new item in `createOrgItem`.
+      const edit = item ? await updateItem(item, original, current, vault) : null
       const cipher = edit
         ? edit.cipher
         : organizationId
-          ? await run(() => createOrgItem(current, vault, { organizationId, collectionIds: owner.collectionIds }))
+          ? await createOrgItem(current, vault, { organizationId, collectionIds: owner.collectionIds })
           : await createItem(current, vault)
       await storeCipher(queryClient, cipher)
       setSave({ status: "idle" })
