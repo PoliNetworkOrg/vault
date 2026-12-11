@@ -14,7 +14,8 @@ export async function importSymmetricKey(raw: Bytes): Promise<SymmetricKey> {
     return { enc: await importAesKey(raw), mac: null }
   }
   if (raw.length === 64) {
-    const [enc, mac] = await Promise.all([importAesKey(raw.slice(0, 32)), importHmacKey(raw.slice(32, 64))])
+    // Views, not copies: no other array holds the key's bytes (import copies them into the key).
+    const [enc, mac] = await Promise.all([importAesKey(raw.subarray(0, 32)), importHmacKey(raw.subarray(32, 64))])
     return { enc, mac }
   }
   throw new Error(`Unsupported symmetric key length: ${raw.length} bytes`)
@@ -24,6 +25,18 @@ export async function importSymmetricKey(raw: Bytes): Promise<SymmetricKey> {
 export async function importAuthenticatedKey(raw: Bytes): Promise<SymmetricKey> {
   if (raw.length !== 64) throw new Error(`Expected a 64-byte key, got ${raw.length} bytes`)
   return importSymmetricKey(raw)
+}
+
+/**
+ * `importAuthenticatedKey` for bytes nothing else needs (a key just decrypted or unwrapped): they are wiped once
+ * imported, or refused, so the key lives on only as non-extractable keys.
+ */
+export async function takeAuthenticatedKey(raw: Bytes): Promise<SymmetricKey> {
+  try {
+    return await importAuthenticatedKey(raw)
+  } finally {
+    raw.fill(0)
+  }
 }
 
 export function importAesKey(raw: Bytes): Promise<CryptoKey> {

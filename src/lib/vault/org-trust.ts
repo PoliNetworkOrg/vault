@@ -10,6 +10,7 @@ import {
   type TrustBook,
   type TrustStore,
   type WriteConfirmation,
+  bindNamespaceKey,
   emptyRecord,
   migrateLegacy,
   trustNamespace,
@@ -46,17 +47,25 @@ import {
  */
 
 const PIN_INFO = "PoliNetwork Vault organization key pin v1"
+const NAMESPACE_INFO = "PoliNetwork Vault trust namespace v1"
 
-/** The pin key: HKDF-SHA256 over the raw user key (empty salt, an info string of its own). Never leaves memory. */
+/**
+ * The pin key: HKDF-SHA256 over the raw user key (empty salt, an info string of its own). Beside it, under another
+ * info string, the key that names the account's trust book (`trustNamespace`). Neither leaves memory.
+ */
 export async function derivePinKey(userKey: Bytes): Promise<CryptoKey> {
   const ikm = await crypto.subtle.importKey("raw", userKey, "HKDF", false, ["deriveKey"])
-  return crypto.subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: utf8ToBytes(PIN_INFO) },
-    ikm,
-    { name: "HMAC", hash: "SHA-256", length: 256 },
-    false,
-    ["sign"]
-  )
+  const derive = (info: string) =>
+    crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: utf8ToBytes(info) },
+      ikm,
+      { name: "HMAC", hash: "SHA-256", length: 256 },
+      false,
+      ["sign"]
+    )
+  const [pinKey, namespaceKey] = await Promise.all([derive(PIN_INFO), derive(NAMESPACE_INFO)])
+  bindNamespaceKey(pinKey, namespaceKey)
+  return pinKey
 }
 
 /**
@@ -387,30 +396,36 @@ function updateRecord(
  */
 export async function orgKeyForWrite(organization: GuardedOrganization, context: GuardContext): Promise<SymmetricKey> {
   const pinKey = requirePinKey(context)
-  const raw = await context.unwrap(organization.encryptedKey)
-  // Organization keys are always 64 bytes (AES-256 + HMAC-SHA256); anything else is refused outright.
-  const key = await importAuthenticatedKey(raw)
-  const [namespace, pin] = await Promise.all([trustNamespace(pinKey), orgKeyPin(pinKey, organization.id, raw)])
-  const check = () => {
+  const namespace = await trustNamespace(pinKey)
+  const check = (pin: string) => {
     const gate = writeGate(context.store.load(namespace)?.orgs[organization.id], pin, organization.evidence)
     if (gate.kind === "changed") throw new OrgKeyChangedError(organization.id, organization.name)
     if (gate.kind === "lookalike") throw new OrgLookalikeError(organization.id, organization.name)
     return gate
   }
+  const raw = await context.unwrap(organization.encryptedKey)
+  // Everything that needs the key's bytes happens first; they are wiped before anything waits on the user.
+  const { key, pin, gate, words } = await (async () => {
+    // Organization keys are always 64 bytes (AES-256 + HMAC-SHA256); anything else is refused outright.
+    const key = await importAuthenticatedKey(raw)
+    const pin = await orgKeyPin(pinKey, organization.id, raw)
+    const gate = check(pin)
+    const words = gate.kind === "confirm" && context.confirm ? await orgFingerprint(raw, organization.id) : []
+    return { key, pin, gate, words }
+  })().finally(() => raw.fill(0))
 
-  const gate = check()
   if (gate.kind === "allow") return key
   if (!context.confirm) throw new OrgWriteConfirmationError(organization.id, organization.name)
   const answer = await context.confirm({
     organizationId: organization.id,
     name: organization.name,
     pin,
-    words: await orgFingerprint(raw, organization.id),
+    words,
     unverified: gate.unverified,
   })
   if (!answer) throw new WriteCancelledError()
   // The records may have changed while the user decided (another tab, a sync): check again before pinning.
-  check()
+  check(pin)
   // A key the shape checks couldn't vouch for is pinned only once its phrase was compared. Saved without comparing,
   // this one write goes ahead and the next one asks again, as it did before this device had a first-write gate.
   if (gate.unverified && answer !== "compared") return key
@@ -426,7 +441,9 @@ export async function trustOrgKey(organization: GuardedOrganization, context: Gu
   const pinKey = requirePinKey(context)
   const raw = await context.unwrap(organization.encryptedKey)
   if (raw.length !== 64) throw new Error(`Expected a 64-byte key, got ${raw.length} bytes`)
-  const [namespace, pin] = await Promise.all([trustNamespace(pinKey), orgKeyPin(pinKey, organization.id, raw)])
+  const [namespace, pin] = await Promise.all([trustNamespace(pinKey), orgKeyPin(pinKey, organization.id, raw)]).finally(
+    () => raw.fill(0)
+  )
   updateRecord(context, namespace, organization.id, (record) => ({
     ...(record ?? emptyRecord()),
     pin,
@@ -475,7 +492,7 @@ export async function orgKeyFingerprint(
   const [words, pin] = await Promise.all([
     orgFingerprint(raw, organization.id),
     orgKeyPin(pinKey, organization.id, raw),
-  ])
+  ]).finally(() => raw.fill(0))
   return { words, pin }
 }
 

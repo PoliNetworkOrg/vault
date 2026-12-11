@@ -30,7 +30,7 @@ import {
 } from "@/lib/sso"
 import { pinAccountId } from "@/lib/vault/account-trust"
 import { derivePinKey } from "@/lib/vault/org-trust"
-import type { AccountPinOrigin } from "@/lib/vault/org-trust-store"
+import { type AccountPinOrigin, migrateNamespace, trustStore } from "@/lib/vault/org-trust-store"
 
 /**
  * What survives a reload, in sessionStorage (gone when the tab closes): tokens and the account's keys *as the server
@@ -113,7 +113,13 @@ export function getKeys(): UnlockedKeys {
 async function openKeys(session: StoredSession, masterKey: Bytes, password: string): Promise<UnlockedKeys> {
   // Only a type 2 protected user key holding a 64-byte key: legacy formats are refused (`LegacyAccountError`).
   const userKeyBytes = await openUserKey(session.protectedUserKey, masterKey)
-  const userKey = await importAuthenticatedKey(userKeyBytes)
+  // Both copy the bytes when they start; the user key then lives on only as non-extractable keys.
+  const [userKey, pinKey] = await Promise.all([
+    importAuthenticatedKey(userKeyBytes),
+    derivePinKey(userKeyBytes),
+  ]).finally(() => userKeyBytes.fill(0))
+  // Before anything reads or writes the trust book: a book from before the namespace key moves to its namespace.
+  await migrateNamespace(trustStore, pinKey).catch((error: unknown) => console.error(error))
   const privateKey = session.protectedPrivateKey
     ? new PrivateKey(await decryptBytes(session.protectedPrivateKey, userKey))
     : null
@@ -121,7 +127,7 @@ async function openKeys(session: StoredSession, masterKey: Bytes, password: stri
     userKey,
     privateKey,
     localPasswordHash: await hashMasterKey(masterKey, password, 2),
-    pinKey: await derivePinKey(userKeyBytes),
+    pinKey,
   }
 }
 

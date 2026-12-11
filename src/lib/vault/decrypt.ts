@@ -1,6 +1,6 @@
 import { type Cipher, CipherType, type IdentityField, type SyncResponse, identityFields } from "@/lib/api/types"
 import { decryptBytes, decryptOptional, decryptString } from "@/lib/crypto/enc-string"
-import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
+import { type SymmetricKey, importAuthenticatedKey, takeAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import type { UnlockedKeys } from "@/lib/session"
 
 import {
@@ -133,7 +133,7 @@ export const collator = new Intl.Collator(undefined, { sensitivity: "base", nume
 /** The key an item's values are encrypted with: its own cipher key if it has one, else its owner's key. */
 export async function cipherKey(cipher: Cipher, ownerKey: SymmetricKey): Promise<SymmetricKey> {
   // Items with their own key (cipher key encryption) store it encrypted with the owner's key.
-  return cipher.key ? importAuthenticatedKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
+  return cipher.key ? takeAuthenticatedKey(await decryptBytes(cipher.key, ownerKey)) : ownerKey
 }
 
 /** The key of the item's owner: the account's user key, or the organization's key. */
@@ -145,7 +145,7 @@ export async function ownerKey(
   if (!cipher.organizationId) return keys.userKey
   const encrypted = vault.organizationKeys[cipher.organizationId]
   if (!encrypted || !keys.privateKey) throw new Error(`No key for organization ${cipher.organizationId}`)
-  return importAuthenticatedKey(await keys.privateKey.decrypt(encrypted))
+  return takeAuthenticatedKey(await keys.privateKey.decrypt(encrypted))
 }
 
 export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Promise<VaultItem> {
@@ -276,8 +276,12 @@ export async function decryptVault(
       if (!keys.privateKey || !organization.key) return
       try {
         const raw = await keys.privateKey.decrypt(organization.key)
-        orgKeys.set(organization.id, await importAuthenticatedKey(raw))
-        if (keys.pinKey) orgPins.set(organization.id, await orgKeyPin(keys.pinKey, organization.id, raw))
+        try {
+          orgKeys.set(organization.id, await importAuthenticatedKey(raw))
+          if (keys.pinKey) orgPins.set(organization.id, await orgKeyPin(keys.pinKey, organization.id, raw))
+        } finally {
+          raw.fill(0)
+        }
       } catch (error) {
         console.error(error)
       }

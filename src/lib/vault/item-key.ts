@@ -122,7 +122,9 @@ export interface NewItemKey {
 /** A fresh item key: 64 random bytes, wrapped under `ownerKey` as a type 2 EncString with a fresh IV. */
 export async function newItemKey(ownerKey: SymmetricKey): Promise<NewItemKey> {
   const raw = crypto.getRandomValues(new Uint8Array(64))
-  const [key, wrapped] = await Promise.all([importAuthenticatedKey(raw), encryptBytes(raw, ownerKey)])
+  const [key, wrapped] = await Promise.all([importAuthenticatedKey(raw), encryptBytes(raw, ownerKey)]).finally(() =>
+    raw.fill(0)
+  )
   return { key, wrapped }
 }
 

@@ -1,7 +1,7 @@
 import { type CipherAttachment, CipherType, FieldType, identityFields } from "@/lib/api/types"
 import { DecryptionError, decryptBytes, decryptOptional } from "@/lib/crypto/enc-string"
 import { type Bytes, bytesToUtf8 } from "@/lib/crypto/encoding"
-import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
+import { type SymmetricKey, takeAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { parseTotp } from "@/lib/crypto/totp"
 
 import { responseOnly } from "./payload"
@@ -170,7 +170,7 @@ export async function inspectMove(
     if (subject.key) {
       const raw = await decryptBytes(subject.key, key)
       if (raw.length !== 64) throw new Obstacle("This item's key has an unexpected size, so it can't be moved.")
-      itemKey = await importAuthenticatedKey(raw)
+      itemKey = await takeAuthenticatedKey(raw)
     }
     await checkValues(subject, itemKey)
     const attachments = await checkAttachments(subject, itemKey, read)

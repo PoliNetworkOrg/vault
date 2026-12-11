@@ -212,3 +212,20 @@ describe("TOTP", () => {
     expect(bytesToBase64(base32ToBytes(base32(bytes)))).toBe(bytesToBase64(bytes))
   })
 })
+
+describe("raw key bytes", () => {
+  it("are wiped once imported by takeAuthenticatedKey, or refused", async () => {
+    const { takeAuthenticatedKey } = await import("./symmetric-key")
+    const raw = new Uint8Array(node.randomBytes(64))
+    const copy = new Uint8Array(raw)
+    const key = await takeAuthenticatedKey(raw)
+    expect(raw.every((byte) => byte === 0)).toBe(true)
+    // The imported key is still the original one.
+    const { decryptBytes, encryptBytes } = await import("./enc-string")
+    const { importSymmetricKey } = await import("./symmetric-key")
+    expect(await decryptBytes(await encryptBytes(copy, key), await importSymmetricKey(copy))).toEqual(copy)
+    const short = new Uint8Array(node.randomBytes(32))
+    await expect(takeAuthenticatedKey(short)).rejects.toThrow(/64-byte/)
+    expect(short.every((byte) => byte === 0)).toBe(true)
+  })
+})

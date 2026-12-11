@@ -34,6 +34,7 @@ import {
   createTrustStore,
   emptyRecord,
   migrateLegacy,
+  migrateNamespace,
   parseBook,
   parseLegacyRecord,
   serializeBook,
@@ -41,6 +42,7 @@ import {
 } from "./org-trust-store"
 
 const INFO = "PoliNetwork Vault organization key pin v1"
+const NAMESPACE_INFO = "PoliNetwork Vault trust namespace v1"
 const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
 const ORG = "6f1c0a4e-0000-4000-8000-000000000001"
 const OTHER = "6f1c0a4e-0000-4000-8000-000000000002"
@@ -53,8 +55,14 @@ function nodePin(userKey: Buffer, organizationId: string, orgKey: Buffer): strin
   return node.createHmac("sha256", nodePinKey(userKey)).update(organizationId, "utf8").update(orgKey).digest("base64")
 }
 
-/** The namespace as Node computes it: base64url(HMAC-SHA256(pinKey, label)), without padding. */
+/** The namespace as Node computes it: base64url(HMAC-SHA256(HKDF(userKey, namespace info), label)), unpadded. */
 function nodeNamespace(userKey: Buffer): string {
+  const namespaceKey = Buffer.from(node.hkdfSync("sha256", userKey, Buffer.alloc(0), NAMESPACE_INFO, 32))
+  return node.createHmac("sha256", namespaceKey).update(NAMESPACE_LABEL, "utf8").digest("base64url")
+}
+
+/** Where books were kept before the namespace key: base64url(HMAC-SHA256(pinKey, label)). */
+function nodeFormerNamespace(userKey: Buffer): string {
   return node.createHmac("sha256", nodePinKey(userKey)).update(NAMESPACE_LABEL, "utf8").digest("base64url")
 }
 
@@ -127,6 +135,41 @@ describe("the account namespace", () => {
     const a = await trustNamespace(await derivePinKey(bytes(node.randomBytes(64))))
     const b = await trustNamespace(await derivePinKey(bytes(node.randomBytes(64))))
     expect(a).not.toBe(b)
+  })
+
+  it("comes from a key of its own, never the pin key", async () => {
+    const userKey = node.randomBytes(64)
+    expect(await trustNamespace(await derivePinKey(bytes(userKey)))).not.toBe(nodeFormerNamespace(userKey))
+    // A pin key that wasn't derived with its namespace key names no book.
+    const bare = await crypto.subtle.importKey("raw", nodePinKey(userKey), { name: "HMAC", hash: "SHA-256" }, false, [
+      "sign",
+    ])
+    await expect(trustNamespace(bare)).rejects.toThrow(/namespace key/)
+  })
+
+  it("moves a book from before the namespace key, once, without overwriting a newer one", async () => {
+    const userKey = node.randomBytes(64)
+    const pinKey = await derivePinKey(bytes(userKey))
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
+    const former = `org-trust:${nodeFormerNamespace(userKey)}`
+    const current = `org-trust:${nodeNamespace(userKey)}`
+    storage.data.set(
+      former,
+      serializeBook({ orgs: { [ORG]: { ...emptyRecord(), pin: "cGlu", confirmed: "compared" } } })
+    )
+    await migrateNamespace(store, pinKey)
+    expect(storage.data.has(former)).toBe(false)
+    expect(parseBook(storage.data.get(current)!)?.orgs[ORG]).toMatchObject({ pin: "cGlu", confirmed: "compared" })
+
+    // A stale copy under the former name never replaces the book in use.
+    storage.data.set(former, serializeBook({ orgs: {} }))
+    await migrateNamespace(store, pinKey)
+    expect(storage.data.has(former)).toBe(false)
+    expect(parseBook(storage.data.get(current)!)?.orgs[ORG]?.pin).toBe("cGlu")
+    // Nothing to move: nothing changes.
+    await migrateNamespace(store, pinKey)
+    expect([...storage.data.keys()]).toEqual([current])
   })
 
   it("can't be mistaken for a pin: the label is shorter than any pin's message", async () => {
@@ -501,6 +544,25 @@ describe("writing through the guardrail", () => {
     }
   }
 
+  it("wipes the organization key's bytes once it has what it needs from them", async () => {
+    const { context, organization } = await setup()
+    const unwrapped: Uint8Array[] = []
+    const unwrap = context.unwrap
+    const watched = {
+      ...context,
+      unwrap: async () => {
+        const raw = await unwrap()
+        unwrapped.push(raw)
+        return raw
+      },
+    }
+    await orgKeyForWrite(organization, watched)
+    await orgKeyForWrite(organization, watched)
+    await orgKeyFingerprint(organization, watched)
+    await trustOrgKey(organization, watched)
+    expect(unwrapped).toHaveLength(4)
+    for (const raw of unwrapped) expect(raw.every((byte) => byte === 0)).toBe(true)
+  })
   it("asks before the first write, with the organization's name and phrase, then stops asking", async () => {
     const { userKey, realKey, context, organization, asked, record } = await setup()
     await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()

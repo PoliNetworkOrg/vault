@@ -87,5 +87,10 @@ async function hkdfExpand(prk: Bytes, info: string): Promise<Bytes> {
 /** The 64-byte key that encrypts the account's user key, stretched from the master key. */
 export async function stretchMasterKey(masterKey: Bytes): Promise<SymmetricKey> {
   const [enc, mac] = await Promise.all([hkdfExpand(masterKey, "enc"), hkdfExpand(masterKey, "mac")])
-  return importSymmetricKey(concatBytes(enc, mac))
+  const stretched = concatBytes(enc, mac)
+  try {
+    return await importSymmetricKey(stretched)
+  } finally {
+    for (const bytes of [enc, mac, stretched]) bytes.fill(0)
+  }
 }

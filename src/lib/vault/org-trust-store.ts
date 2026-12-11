@@ -4,11 +4,12 @@ import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
  * What this device remembers about the account's organizations, for the guardrail (`org-trust.ts`): one record per
  * organization id, in localStorage, under a name the server can't influence.
  *
- * **Namespace.** Records live under `org-trust:<namespace>`, with `namespace = base64url(HMAC-SHA256(pinKey,
- * "pnvault org-trust namespace v1"))` and `pinKey` derived from the user key (`derivePinKey`). The server can't
- * compute it without the user key, and can't steer it: the user id it sends in the sync (`profile.id`) or the token
- * plays no part, so changing them doesn't make the organizations look new. Every pin is `HMAC(pinKey, orgId ‖ 64-byte
- * key)`, at least 64 bytes long; the namespace label is shorter, so the two can never be the same message.
+ * **Namespace.** Records live under `org-trust:<namespace>`, with `namespace = base64url(HMAC-SHA256(namespaceKey,
+ * "pnvault org-trust namespace v1"))`. The namespace key is derived from the user key with HKDF, under an info
+ * string of its own, beside the pin key (`derivePinKey`): the two never share a key, so no pin can ever equal the
+ * namespace. The server can't compute it without the user key, and can't steer it: the user id it sends in the sync
+ * (`profile.id`) or the token plays no part, so changing them doesn't make the organizations look new. Books written
+ * when the namespace was an HMAC under the pin key itself are moved once (`migrateNamespace`).
  *
  * **What a record holds** (nothing secret, nothing decrypted from the vault):
  * - `pin`: the pinned key's HMAC, or null while nothing is pinned;
@@ -66,10 +67,37 @@ const STORAGE_PREFIX = "org-trust:"
 /** Where pins were kept before the namespace: `org-key-pin:<server's user id>:<organization id>`. */
 const LEGACY_PREFIX = "org-key-pin:"
 
-/** The account's namespace on this device, from the pin key. */
-export async function trustNamespace(pinKey: CryptoKey): Promise<string> {
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", pinKey, utf8ToBytes(NAMESPACE_LABEL)))
+/** Each pin key's namespace key, derived beside it from the same user key (`derivePinKey`). Memory only. */
+const namespaceKeys = new WeakMap<CryptoKey, CryptoKey>()
+
+/** Records the namespace key derived beside `pinKey`; only `derivePinKey` calls it. */
+export function bindNamespaceKey(pinKey: CryptoKey, namespaceKey: CryptoKey) {
+  namespaceKeys.set(pinKey, namespaceKey)
+}
+
+async function encodeNamespace(key: CryptoKey): Promise<string> {
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, utf8ToBytes(NAMESPACE_LABEL)))
   return bytesToBase64(mac).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+/** The account's namespace on this device, under the namespace key derived beside the pin key. */
+export async function trustNamespace(pinKey: CryptoKey): Promise<string> {
+  const namespaceKey = namespaceKeys.get(pinKey)
+  if (!namespaceKey) throw new Error("This pin key wasn't derived with a namespace key")
+  return encodeNamespace(namespaceKey)
+}
+
+/**
+ * Moves the book from where it was kept before the namespace key (an HMAC under the pin key itself) to the current
+ * namespace, once: only when the current namespace has no book yet. Both are derived from the user key, so only this
+ * account's own book can come over.
+ */
+export async function migrateNamespace(store: TrustStore, pinKey: CryptoKey): Promise<void> {
+  const [former, current] = await Promise.all([encodeNamespace(pinKey), trustNamespace(pinKey)])
+  const book = store.load(former)
+  if (!book) return
+  if (!store.load(current)) store.save(current, book)
+  store.remove(former)
 }
 
 export const emptyRecord = (): OrgRecord => ({
@@ -170,6 +198,7 @@ export function parseLegacyRecord(stored: string | null): { pin: string; compare
 export interface TrustStore {
   load(namespace: string): TrustBook | null
   save(namespace: string, book: TrustBook): void
+  remove(namespace: string): void
   /** Records of the old layout for a user id: organization id → stored value. */
   legacy(userId: string): Map<string, string>
   removeLegacy(userId: string, organizationIds: readonly string[]): void
@@ -199,6 +228,14 @@ export function createTrustStore(storage: () => Storage | undefined = () => glob
       memory.set(STORAGE_PREFIX + namespace, value)
       try {
         storage()?.setItem(STORAGE_PREFIX + namespace, value)
+      } catch (error) {
+        console.error(error)
+      }
+    },
+    remove(namespace) {
+      memory.delete(STORAGE_PREFIX + namespace)
+      try {
+        storage()?.removeItem(STORAGE_PREFIX + namespace)
       } catch (error) {
         console.error(error)
       }

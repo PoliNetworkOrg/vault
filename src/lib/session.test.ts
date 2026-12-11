@@ -17,6 +17,7 @@ const session = await import("./session")
 const { RUNTIME_CONFIG_PATH, resetRuntimeConfig } = await import("./runtime-config")
 const { SsoOriginError } = await import("./sso")
 const { checkAccountId } = await import("./vault/account-trust")
+const { emptyRecord, trustNamespace, trustStore } = await import("./vault/org-trust-store")
 
 /** An access token as Vaultwarden issues it; only its claims are read. */
 function accessToken(claims: Record<string, string>): string {
@@ -55,6 +56,35 @@ describe("the account's user id on this device (A-02)", () => {
     await session.unlock(PASSWORD)
     expect(await checkAccountId(session.getKeys().pinKey, SUB)).toEqual({ status: "pinned", origin: "set-password" })
     expect(await checkAccountId(session.getKeys().pinKey, "chosen-by-the-server")).toEqual({ status: "changed" })
+  }, 30_000)
+})
+
+describe("the trust book's namespace", () => {
+  afterEach(() => {
+    session.signOut()
+    calls.length = 0
+  })
+
+  it("moves a book kept from before the namespace key when the vault opens", async () => {
+    await newSsoAccount()
+    // Where a book was kept before: an HMAC of the label under the pin key itself.
+    const label = new TextEncoder().encode("pnvault org-trust namespace v1")
+    const mac = new Uint8Array(await crypto.subtle.sign("HMAC", session.getKeys().pinKey!, label))
+    const former = Buffer.from(mac).toString("base64url")
+    // A device updated from that version: its book, account pin included, is only under the former name.
+    const current = await trustNamespace(session.getKeys().pinKey!)
+    const book = trustStore.load(current)!
+    trustStore.save(former, {
+      ...book,
+      orgs: { "6f1c0a4e-0000-4000-8000-000000000001": { ...emptyRecord(), pin: "cGlu" } },
+    })
+    trustStore.remove(current)
+    session.lock()
+    await session.unlock(PASSWORD)
+    expect(trustStore.load(current)?.orgs["6f1c0a4e-0000-4000-8000-000000000001"]?.pin).toBe("cGlu")
+    expect(trustStore.load(former)).toBeNull()
+    // The account's pin came along: the user id is still the one pinned at set-password.
+    expect(await checkAccountId(session.getKeys().pinKey, SUB)).toEqual({ status: "pinned", origin: "set-password" })
   }, 30_000)
 })
 

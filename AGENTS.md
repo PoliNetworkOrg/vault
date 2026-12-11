@@ -11,7 +11,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   book (`src/lib/vault/org-trust-store.ts`): per organization id, a key pin (an HMAC that reveals nothing about the
   key), this device's write confirmation ("compared" or "not-compared"), what this device has seen of it, and its name
   as a type 2 EncString under the user key, never in clear.
-  Never persist decrypted data, add a query persister, or log values.
+  Never persist decrypted data, add a query persister, or log values. Raw key bytes nothing else needs are wiped once
+  imported (`takeAuthenticatedKey`, the user key in `openKeys`, an organization key in `orgKeyForWrite`).
   Two short-lived sessionStorage exceptions, neither vault data: a single sign-on's state and PKCE verifier until its
   answer arrives (`src/lib/sso.ts`), and an organization invitation link until it is accepted (`src/lib/invite.ts`).
 - **Single sign-on authenticates, it doesn't unlock.** The vault is still opened with the master password, locally.
@@ -65,9 +66,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   knows each account's public key and could hand out an organization key of its own choosing, so each device keeps a
   trust book (`src/lib/vault/org-trust.ts`, `org-trust-store.ts`):
   - **Namespaced by a value the server can't choose.** The book's storage key is
-    `org-trust:` + base64url(`HMAC-SHA256(pinKey, "pnvault org-trust namespace v1")`), with `pinKey` derived from the
-    user key with HKDF. Never key trust records by `profile.id`, the email or anything else from the server. Records
-    from the old per-user-id layout are migrated once.
+    `org-trust:` + base64url(`HMAC-SHA256(namespaceKey, "pnvault org-trust namespace v1")`), with `namespaceKey`
+    derived from the user key with HKDF under an info string of its own, beside `pinKey` (`derivePinKey`): the two
+    never share a key. Never key trust records by `profile.id`, the email or anything else from the server. Records
+    from the old per-user-id layout, and books named under `pinKey` before the namespace key, are migrated once.
   - **Pins detect changes, they don't grant trust.** A key that passes the shape checks is pinned on read
     (`HMAC-SHA256(pinKey, orgId || orgKey)`). A key that differs from the pin blocks every write to that organization
     until the user deliberately trusts it (the next write then asks again).

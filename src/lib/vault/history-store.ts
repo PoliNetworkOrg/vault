@@ -16,7 +16,7 @@ import type { Cipher, CipherAttachment } from "@/lib/api/types"
 import { decryptArrayBuffer, encryptArrayBuffer, encryptedArrayBufferLength } from "@/lib/crypto/enc-array-buffer"
 import { DecryptionError, decryptBytes, decryptString, encryptBytes, encryptString } from "@/lib/crypto/enc-string"
 import { type Bytes, bytesToUtf8, utf8ToBytes } from "@/lib/crypto/encoding"
-import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
+import { type SymmetricKey, importAuthenticatedKey, takeAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { authedFetch } from "@/lib/session"
 
 import {
@@ -82,7 +82,7 @@ export async function readAttachment(
   limit: number
 ): Promise<Bytes> {
   if (!attachment.key) throw new DecryptionError("Attachment without its own key")
-  const key = await importAuthenticatedKey(await decryptBytes(attachment.key, itemKey))
+  const key = await takeAuthenticatedKey(await decryptBytes(attachment.key, itemKey))
   return decryptArrayBuffer(await downloadAttachment(cipherId, attachment.id, limit), key)
 }
 
@@ -98,7 +98,7 @@ export async function uploadAttachment(
     encryptBytes(raw, itemKey),
     encryptString(fileName, itemKey),
     importAuthenticatedKey(raw).then((attachmentKey) => encryptArrayBuffer(contents, attachmentKey)),
-  ])
+  ]).finally(() => raw.fill(0))
   const created = await authedFetch<{ attachmentId?: unknown; fileUploadType?: unknown }>(
     `${cipherPath(cipherId)}/attachment/v2`,
     {
