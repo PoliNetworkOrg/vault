@@ -4,6 +4,7 @@ import type { SymmetricKey } from "@/lib/crypto/symmetric-key"
 import { UserFacingError } from "@/lib/user-error"
 
 import { type CipherRequest, responseOnly } from "./payload"
+import { shareObstacle } from "./share-guard"
 
 /** Moving the item would lose part of it, so it isn't moved. The message says why, without any value. */
 export class ShareRefusedError extends UserFacingError {}
@@ -55,6 +56,9 @@ export async function buildShareRequest({
   if (cipher.organizationId) throw new ShareRefusedError("This item already belongs to an organization.")
   if (cipher.deletedDate) throw new ShareRefusedError("Restore the item from the trash before moving it.")
   if (collectionIds.length === 0) throw new ShareRefusedError("Choose at least one collection.")
+  // Only what the user can see in the item is moved: nothing planted outside the modelled fields (`share-guard.ts`).
+  const obstacle = await shareObstacle(cipher, userKey)
+  if (obstacle) throw new ShareRefusedError(obstacle)
 
   const reencrypt = async (value: string): Promise<string> => {
     const parsed = parseEncString(value)

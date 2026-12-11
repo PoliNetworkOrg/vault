@@ -50,7 +50,11 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   the organization's existing data is "unverified" and each write asks first. Only a key that passed those checks is
   pinned without asking. The organization and collections of a write come from the user's explicit choice in the
   form, or from the stored item, never from decrypted or other untrusted data. Moving an item out of an organization
-  is not supported.
+  is not supported. A move into an organization re-encrypts only what the user can see in the item: `shareObstacle`
+  (`src/lib/vault/share-guard.ts`) runs first in `buildShareRequest` and refuses an item with an EncString outside the
+  modelled fields (`knownPaths`) or a website hidden for its invalid checksum, since a server could plant other items'
+  values there and read them back under the organization's key. Extend `knownPaths` only for fields the item view
+  shows.
 - **History is an edit's companion, never a side door.** Version history is an encrypted attachment on the item,
   under the key that encrypts the item's edits (`keyFor` in `src/lib/vault/mutations.ts`, so through the guardrail for
   organizations). Keep the order in `updateItem`: upload the new history file, send the edit, then delete the old

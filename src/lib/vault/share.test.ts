@@ -8,8 +8,10 @@ import { type Cipher, CipherType, FieldType } from "@/lib/api/types"
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { ShareRefusedError, buildShareRequest } from "./share"
+import { unmodelledEncStrings } from "./share-guard"
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
+const sha256 = (text: string) => node.createHash("sha256").update(text).digest("base64")
 
 function encrypt(plaintext: string | Buffer, key: Buffer): string {
   const iv = node.randomBytes(16)
@@ -97,7 +99,7 @@ function personalItem(userKey: Buffer): Cipher {
       autofillOnPageLoad: true,
       uri: e("https://mail.example.org"),
       uris: [
-        { uri: e("https://mail.example.org"), match: 3, uriChecksum: e("checksum") },
+        { uri: e("https://mail.example.org"), match: 3, uriChecksum: e(sha256("https://mail.example.org")) },
         { uri: e("androidapp://org.example.mail"), match: null, uriChecksum: null, futureUriField: 7 },
       ],
       fido2Credentials: [
@@ -213,5 +215,75 @@ describe("buildShareRequest", () => {
     await expect(
       buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, collectionIds: [] })
     ).rejects.toBeInstanceOf(ShareRefusedError)
+  })
+})
+
+describe("values planted outside the modelled fields (NEW-3)", () => {
+  /** Another personal item's password, as a malicious server could copy it: under the user key, like the moved item. */
+  const planted = (userKey: Buffer) => encrypt("another item's password", userKey)
+
+  it("finds nothing to refuse in an ordinary item", async () => {
+    const { userKey } = await keys()
+    expect(unmodelledEncStrings(personalItem(userKey))).toEqual([])
+    // Plain text that merely starts like an EncString, and the server's attachment bookkeeping ("1.2 KB").
+    const plain = { ...personalItem(userKey), futureVersion: "2.0 beta" }
+    plain.attachments = [{ ...plain.attachments![0]!, sizeName: "1.2 KB" }]
+    expect(unmodelledEncStrings(plain)).toEqual([])
+  })
+
+  it.each<[string, (cipher: Cipher, value: string) => Cipher]>([
+    ["a new top-level field", (cipher, value) => ({ ...cipher, futureTopLevel: { secret: value } })],
+    ["an unknown login field", (cipher, value) => ({ ...cipher, login: { ...cipher.login!, recovery: value } })],
+    [
+      "an unknown field of a website",
+      (cipher, value) => ({
+        ...cipher,
+        login: { ...cipher.login!, uris: [{ ...cipher.login!.uris![0]!, futureUriField: value }] },
+      }),
+    ],
+    [
+      "an unknown field of a custom field",
+      (cipher, value) => ({ ...cipher, fields: [{ ...cipher.fields![0]!, futureFieldX: value }] }),
+    ],
+    ["a list nested anywhere", (cipher, value) => ({ ...cipher, secureNote: { type: 0, notes: [value] } })],
+    [
+      "the password history's date",
+      (cipher, value) => ({ ...cipher, passwordHistory: [{ password: value, lastUsedDate: value }] }),
+    ],
+  ])("refuses to move an item with an EncString in %s, and re-encrypts nothing", async (_, plant) => {
+    const { userKey, user, org } = await keys()
+    const cipher = plant(personalItem(userKey), planted(userKey))
+    expect(unmodelledEncStrings(cipher)).toHaveLength(1)
+    await expect(buildShareRequest({ cipher, userKey: user, orgKey: org, ...options })).rejects.toThrow(
+      ShareRefusedError
+    )
+  })
+
+  it("refuses for an item with its own key too", async () => {
+    const { userKey, user, org } = await keys()
+    const itemKey = node.randomBytes(64)
+    const cipher = { ...personalItem(itemKey), key: encrypt(itemKey, userKey), futureTopLevel: planted(userKey) }
+    await expect(buildShareRequest({ cipher, userKey: user, orgKey: org, ...options })).rejects.toThrow(
+      ShareRefusedError
+    )
+  })
+
+  it("refuses to move a website hidden for its invalid checksum", async () => {
+    const { userKey, user, org } = await keys()
+    const cipher = personalItem(userKey)
+    const [first, ...rest] = cipher.login!.uris!
+    // The server moved another item's password into the website, keeping the website's checksum.
+    const moved = { ...cipher, login: { ...cipher.login!, uris: [{ ...first!, uri: planted(userKey) }, ...rest] } }
+    await expect(buildShareRequest({ cipher: moved, userKey: user, orgKey: org, ...options })).rejects.toThrow(
+      /integrity check/
+    )
+  })
+
+  it("moves a website without a checksum, which the user can see in the item", async () => {
+    const { userKey, user, org } = await keys()
+    const cipher = personalItem(userKey)
+    cipher.login!.uris![0]!.uriChecksum = null
+    const request = await buildShareRequest({ cipher, userKey: user, orgKey: org, ...options })
+    expect((request.cipher.login as Cipher["login"])?.uris?.[0]?.uriChecksum).toBeNull()
   })
 })
