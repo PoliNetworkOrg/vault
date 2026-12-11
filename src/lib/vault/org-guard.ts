@@ -6,6 +6,7 @@ import {
   type GuardContext,
   type GuardedOrganization,
   type WriteConfirmationRequest,
+  type WriteSettlement,
   acknowledgeOrganizations,
   clearLookalike,
   markOrgKeyCompared,
@@ -19,6 +20,8 @@ import { type WriteConfirmation, trustStore } from "./org-trust-store"
 export type WriteConfirmer = (request: WriteConfirmationRequest) => Promise<WriteConfirmation | null>
 
 let confirmer: WriteConfirmer | null = null
+/** Told what the records say once a write the user was asked about is allowed (`GuardContext.settled`). */
+let settledListener: ((result: WriteSettlement) => void) | null = null
 /**
  * One question per organization and key at a time: writes that meet the same unconfirmed key share the answer. Keyed
  * by the key's pin too, so a write that meets another key for the same organization (the server swapped it in the
@@ -28,13 +31,21 @@ const asking = new Map<string, Promise<WriteConfirmation | null>>()
 
 /**
  * Registers the UI that asks before a first write (`OrgWriteConfirmHost`). Every write path meets the question
- * through `orgWriteKey`, wherever it starts; with nothing registered, such writes are refused instead. Returns the
- * unregistration.
+ * through `orgWriteKey`, wherever it starts; with nothing registered, such writes are refused instead. `settled` hears
+ * the guard's final decision for the key, which may differ from the answer (`orgKeyForWrite` checks the records again
+ * after it). Returns the unregistration.
  */
-export function setWriteConfirmer(next: WriteConfirmer | null): () => void {
+export function setWriteConfirmer(
+  next: WriteConfirmer | null,
+  settled: ((result: WriteSettlement) => void) | null = null
+): () => void {
   confirmer = next
+  settledListener = settled
   return () => {
-    if (confirmer === next) confirmer = null
+    if (confirmer === next) {
+      confirmer = null
+      settledListener = null
+    }
   }
 }
 
@@ -63,6 +74,7 @@ function guardContext(): GuardContext {
     },
     store: trustStore,
     confirm: confirmer ? confirmFirstWrite : undefined,
+    settled: (result) => settledListener?.(result),
   }
 }
 

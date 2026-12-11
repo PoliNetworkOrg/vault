@@ -197,7 +197,8 @@ organization is new or gone, and the organization's name encrypted under the use
   or Undo: the first one on a device shows the organization's name and fingerprint phrase and asks to compare it with
   another member. "I've compared it" marks the key compared; "Save without comparing" goes ahead and keeps the nudge;
   Cancel saves nothing. A key this device can't check against the organization's existing data asks at every save
-  until it is compared; what this device saved under it without comparing never counts as that data. The check
+  until it is compared; what this device saved under it without comparing never counts as that data (if the device
+  can't store that mark, "Save without comparing" saves nothing and says so). The check
   against existing data only catches a careless swap: a server that forged the key can also serve data it encrypted
   under it. The fingerprint phrase is the real check. If the book is cleared (by the browser, the user or a `Clear-Site-Data` header), the next save
   asks again: a missing record is never trusted.

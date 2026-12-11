@@ -101,19 +101,19 @@ export function shapeChecksPass(evidence: OrgKeyEvidence): boolean {
 }
 
 /**
- * The trust decision for one organization key: `pin` is null when the key couldn't be opened. `doubted` is the pin of
- * a key this device saved to without comparing while it was unverified: data that opens under it may be this device's
- * own, so it vouches for nothing ("no-data" unless something failed).
+ * The trust decision for one organization key: `pin` is null when the key couldn't be opened. `doubted` are the pins
+ * of keys this device saved to without comparing while they were unverified: data that opens under one may be this
+ * device's own, so it vouches for nothing ("no-data" unless something failed).
  */
 export function assessOrgKey(
   pin: string | null,
   stored: string | null,
   evidence: OrgKeyEvidence,
-  doubted?: string | null
+  doubted: readonly string[] = []
 ): OrgKeyTrust {
   if (pin === null) return { status: "unavailable" }
   if (stored !== null) return stored === pin ? { status: "trusted" } : { status: "changed" }
-  if (shapeChecksPass(evidence) && doubted !== pin) return { status: "trusted" }
+  if (shapeChecksPass(evidence) && !doubted.includes(pin)) return { status: "trusted" }
   return { status: "unverified", reason: evidence.failed > 0 ? "failed" : "no-data" }
 }
 
@@ -172,12 +172,17 @@ export interface Observation {
  * remembered by the device, and it didn't already have that name on this device: it is new, it was renamed to it, or
  * the device never learned its name. Of two organizations first seen together with one name, both are flagged: the
  * device can't tell which one is real. The flag stays until the user reviews it.
+ *
+ * `complete` says whether `names` holds every name the book remembers. When it doesn't, a remembered name left out
+ * could be the one a newcomer imitates, so no decision is taken for an organization that didn't keep its own name:
+ * it is marked `unresolved` (writes blocked), its new name isn't stored, and the next complete read decides.
  */
 export function observe(
   book: TrustBook | null,
   names: ReadonlyMap<string, string | null>,
   current: readonly ObservedOrganization[],
-  previousNames: ReadonlyMap<string, string | null> = new Map()
+  previousNames: ReadonlyMap<string, string | null> = new Map(),
+  complete = true
 ): Observation {
   const before = book?.orgs ?? recordMap()
   const firstSight = Object.keys(before).length === 0
@@ -203,6 +208,8 @@ export function observe(
     const taken = [...(holders.get(normalized) ?? [])].some((id) => id !== organization.id)
     const hadName = typeof stored === "string" && normalizeName(stored) === normalized
     const lookalike = taken && !hadName
+    // A collision with a name this read did open is decided (flagged); no collision is decided only by a full read.
+    const unresolved = !complete && !hadName && !lookalike
     let record = orgs[organization.id]
     if (!record) {
       record = { ...emptyRecord(), seen: firstSight ? "known" : "new", lookalike }
@@ -210,6 +217,8 @@ export function observe(
       if (record.seen === "gone" || record.seen === "left") record.seen = "known"
       if (lookalike) record.lookalike = true
     }
+    if (unresolved) record.unresolved = true
+    else delete record.unresolved
     // A rename is announced until acknowledged, from the first name of the run: renamed twice, "X is now called Z".
     let renamedFrom = record.renamedFrom ? (previousNames.get(organization.id) ?? null) : null
     if (typeof stored === "string" && stored !== organization.name && !record.renamedFrom && record.name) {
@@ -224,7 +233,7 @@ export function observe(
     const trust = assessOrgKey(organization.pin, record.pin, organization.evidence, record.doubted)
     // Pinned on reading so a later swap shows as a change; writing still asks first (`confirmed` stays null).
     if (organization.pin !== null && record.pin === null && trust.status === "trusted") record.pin = organization.pin
-    if (names.get(organization.id) !== organization.name) renamed.push(organization.id)
+    if (!unresolved && names.get(organization.id) !== organization.name) renamed.push(organization.id)
     orgs[organization.id] = record
     organizations.set(organization.id, {
       trust,
@@ -262,7 +271,7 @@ export async function observeOrganizations(
     store,
     namespace,
     legacyUserId,
-    new Set(current.map((organization) => organization.id))
+    new Map(current.map((organization) => [organization.id, organization.pin]))
   )
 
   // Every current name sealed up front, so nothing awaits between the last read of the book and its write.
@@ -275,13 +284,16 @@ export async function observeOrganizations(
 
   // The stored names, decrypted. Decrypting waits, and another tab may write the book meanwhile, so the book is read
   // again after each wait, until every name it holds is decrypted (a few rounds at most). Names are then taken from
-  // that same read, never from an earlier one; a name still unknown counts as none, which can only flag a look-alike.
+  // that same read, never from an earlier one. A remembered name still unopened after the last round could be the
+  // one a newcomer imitates: the read is incomplete, and `observe` leaves such decisions to the next sync.
   const opened = new Map<string, string | null>()
   const sealedNames = (book: TrustBook | null) =>
     Object.values(book?.orgs ?? {}).flatMap((record) => [record.name, record.renamedFrom ?? null])
+  const unopened = (book: TrustBook | null) =>
+    [...new Set(sealedNames(book))].filter((name): name is string => name !== null && !opened.has(name))
   let book = store.load(namespace)
   for (let round = 0; round < 3; round++) {
-    const pending = [...new Set(sealedNames(book))].filter((name): name is string => name !== null && !opened.has(name))
+    const pending = unopened(book)
     if (pending.length === 0) break
     await Promise.all(
       pending.map(async (name) =>
@@ -305,13 +317,14 @@ export async function observeOrganizations(
     }
   }
 
-  const result = observe(book, names, current, previousNames)
+  const result = observe(book, names, current, previousNames, unopened(book).length === 0)
   for (const id of result.renamed) {
     const record = result.book.orgs[id]
     const name = sealed.get(id)
     if (record && name) record.name = name
   }
-  // The old layout was looked at once, here: a book written now holds whatever it had, so it is never merged again.
+  // The old layout was looked at here: once settled, a book written now holds whatever it had, so it is never merged
+  // again. Open (records under other user ids, `migrateLegacy`), the book stays unmarked.
   store.save(namespace, migrated ? { ...result.book, legacyMigrated: true } : result.book)
   return { organizations: result.organizations, departed: result.departed }
 }
@@ -323,6 +336,8 @@ export type WriteGate =
   | { kind: "changed" }
   /** The organization imitates one this device knew; the user must review it first. */
   | { kind: "lookalike" }
+  /** The last sync couldn't decide whether it imitates one (`observe`): the next one does. */
+  | { kind: "unresolved" }
   /** The first write with this key on this device: the user must confirm, with the phrase in front of them. */
   | { kind: "confirm"; unverified: "no-data" | "failed" | null }
 
@@ -330,18 +345,28 @@ export type WriteGate =
 export function writeGate(record: OrgRecord | undefined, pin: string, evidence: OrgKeyEvidence): WriteGate {
   if (record?.pin && record.pin !== pin) return { kind: "changed" }
   if (record?.lookalike) return { kind: "lookalike" }
+  if (record?.unresolved) return { kind: "unresolved" }
   if (record?.pin === pin && record.confirmed) return { kind: "allow" }
-  if (!record?.pin && (!shapeChecksPass(evidence) || record?.doubted === pin)) {
+  if (!record?.pin && (!shapeChecksPass(evidence) || record?.doubted?.includes(pin))) {
     return { kind: "confirm", unverified: evidence.failed > 0 ? "failed" : "no-data" }
   }
   return { kind: "confirm", unverified: null }
 }
 
-/** The record after the user confirmed writing with the key `pin`. A comparison already made is never downgraded. */
+/**
+ * The record after the user confirmed writing with the key `pin`. A comparison already made is never downgraded. The
+ * key is pinned now, so its own doubt goes; any other doubted key stays doubted.
+ */
 export function confirmWrite(record: OrgRecord | undefined, pin: string, answer: WriteConfirmation): OrgRecord {
-  const { doubted: _doubted, ...base } = record ?? emptyRecord()
+  const { doubted, ...base } = record ?? emptyRecord()
   const keep = base.pin === pin && base.confirmed === "compared"
-  return { ...base, pin, confirmed: keep ? "compared" : answer }
+  const stillDoubted = (doubted ?? []).filter((other) => other !== pin)
+  return {
+    ...base,
+    pin,
+    confirmed: keep ? "compared" : answer,
+    ...(stillDoubted.length > 0 && { doubted: stillDoubted }),
+  }
 }
 
 /** The organization's key changed since this device pinned it. Writes are refused until the user trusts it. */
@@ -359,6 +384,28 @@ export class OrgLookalikeError extends UserFacingError {
   constructor(organizationId: string, name: string) {
     super(`${name} has the same name as another organization. Review it before saving to it.`)
     this.organizationId = organizationId
+  }
+}
+
+/** The last sync couldn't check the organization's name against the ones this device knows. */
+export class OrgNameUncheckedError extends UserFacingError {
+  readonly organizationId: string
+  constructor(organizationId: string, name: string) {
+    super(
+      `This device couldn't yet check ${name}'s name against the organizations it knows, so nothing was saved. ` +
+        "Reload the page and try again."
+    )
+    this.organizationId = organizationId
+  }
+}
+
+/** "Save without comparing" needs a mark this device couldn't store: nothing was sent. */
+export class DoubtNotStoredError extends UserFacingError {
+  constructor(name: string) {
+    super(
+      `This device couldn't store that ${name}'s key is unchecked, so nothing was saved. Try again, or compare the ` +
+        'phrase with another member and choose "I\'ve compared it".'
+    )
   }
 }
 
@@ -409,6 +456,17 @@ export interface GuardContext {
   store: TrustStore
   /** Asks the user before a first write: null when they cancel. Without it, such a write is refused. */
   confirm?: (request: WriteConfirmationRequest) => Promise<WriteConfirmation | null>
+  /**
+   * Told, after the user answered a first-write question and the write was allowed, what this device's records now
+   * say for the key: how writing with it is confirmed, or null when only this one write was let through.
+   */
+  settled?: (result: WriteSettlement) => void
+}
+
+/** What the records say after a first-write question (`GuardContext.settled`). */
+export interface WriteSettlement {
+  organizationId: string
+  confirmed: WriteConfirmation | null
 }
 
 function requirePinKey(context: GuardContext): CryptoKey {
@@ -423,17 +481,17 @@ function requireRecordId(id: string) {
   if (!isRecordId(id)) throw new UserFacingError("This organization's id isn't one this app accepts.")
 }
 
-/** Reads the account's book, changes one record and writes it back, in one step. */
+/** Reads the account's book, changes one record and writes it back, in one step. False when storage refused it. */
 function updateRecord(
   context: GuardContext,
   namespace: string,
   id: string,
   change: (record: OrgRecord | undefined) => OrgRecord
-) {
+): boolean {
   requireRecordId(id)
   const book = context.store.load(namespace) ?? emptyBook()
   book.orgs[id] = change(book.orgs[id])
-  context.store.save(namespace, book)
+  return context.store.save(namespace, book)
 }
 
 /**
@@ -450,6 +508,7 @@ export async function orgKeyForWrite(organization: GuardedOrganization, context:
     const gate = writeGate(context.store.load(namespace)?.orgs[organization.id], pin, organization.evidence)
     if (gate.kind === "changed") throw new OrgKeyChangedError(organization.id, organization.name)
     if (gate.kind === "lookalike") throw new OrgLookalikeError(organization.id, organization.name)
+    if (gate.kind === "unresolved") throw new OrgNameUncheckedError(organization.id, organization.name)
     return gate
   }
   const raw = await context.unwrap(organization.encryptedKey)
@@ -475,16 +534,33 @@ export async function orgKeyForWrite(organization: GuardedOrganization, context:
   if (!answer) throw new WriteCancelledError()
   // The records may have changed while the user decided (another tab, a sync): check again, and go by that answer.
   const recheck = check(pin)
-  if (recheck.kind === "allow") return key
-  // A key the shape checks couldn't vouch for is pinned only once its phrase was compared. Saved without comparing,
-  // this one write goes ahead and the next one asks again, as it did before this device had a first-write gate. What
-  // this write puts under the key opens under it at the next sync, so the key is marked: that data is no evidence.
-  if (recheck.unverified && answer !== "compared") {
-    updateRecord(context, namespace, organization.id, (record) => ({ ...(record ?? emptyRecord()), doubted: pin }))
+  const settle = () => {
+    const record = context.store.load(namespace)?.orgs[organization.id]
+    context.settled?.({ organizationId: organization.id, confirmed: record?.pin === pin ? record.confirmed : null })
     return key
   }
+  if (recheck.kind === "allow") {
+    // Another tab confirmed meanwhile; a comparison made here is still the stronger answer, and is kept.
+    if (answer === "compared") {
+      updateRecord(context, namespace, organization.id, (record) => confirmWrite(record, pin, answer))
+    }
+    return settle()
+  }
+  // A key the shape checks couldn't vouch for is pinned only once its phrase was compared. Saved without comparing,
+  // this one write goes ahead and the next one asks again, as it did before this device had a first-write gate. What
+  // this write puts under the key opens under it at the next sync, so the key is marked, beside any key marked
+  // before: that data is no evidence. A mark only in memory would be gone after a reload, and the data with it would
+  // then count: without a stored mark, nothing is written.
+  if (recheck.unverified && answer !== "compared") {
+    const stored = updateRecord(context, namespace, organization.id, (record) => {
+      const base = record ?? emptyRecord()
+      return { ...base, doubted: [...new Set([...(base.doubted ?? []), pin])] }
+    })
+    if (!stored) throw new DoubtNotStoredError(organization.name)
+    return settle()
+  }
   updateRecord(context, namespace, organization.id, (record) => confirmWrite(record, pin, answer))
-  return key
+  return settle()
 }
 
 /**
