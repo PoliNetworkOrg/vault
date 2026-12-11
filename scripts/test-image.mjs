@@ -1,0 +1,226 @@
+// Tests the published image's nginx against a hostile Vaultwarden: what reaches the browser from the proxied paths,
+// what the server receives, and the client's own files. Needs Docker.
+//
+//   pnpm test:image                       builds the image (VITE_SSO_ONLY as published), then tests it
+//   VAULT_IMAGE=vault:local pnpm test:image   tests an image already built
+//
+// It starts two containers on a network of their own (a fake upstream that sends every abusive header, and the
+// image in front of it), publishes the image on 127.0.0.1:${VAULT_IMAGE_TEST_PORT:-8185}, and removes all three at
+// the end. Nothing else is touched.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { randomBytes } from "node:crypto"
+
+const port = Number(process.env.VAULT_IMAGE_TEST_PORT ?? 8185)
+const run = randomBytes(4).toString("hex")
+const network = `vault-image-test-${run}`
+const upstreamName = `vault-image-upstream-${run}`
+// The builder's base image, pinned in the Dockerfile: no other image is pulled for the test.
+const nodeImage = /FROM (node:[^\s]+@sha256:[0-9a-f]{64})/.exec(
+  execFileSync("cat", ["Dockerfile"], { encoding: "utf8" })
+)?.[1]
+if (!nodeImage) throw new Error("No pinned node image in the Dockerfile")
+
+const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim()
+const started = []
+
+/** The fake Vaultwarden: echoes the request, with every header a malicious server could send. */
+const upstream = String.raw`
+import { createServer } from "node:http"
+createServer((request, response) => {
+  const url = new URL(request.url, "http://upstream")
+  const headers = {
+    "Content-Type": "application/json",
+    "WWW-Authenticate": 'Basic realm="Vault"',
+    "Set-Cookie": "tracker=1; Path=/; Max-Age=31536000",
+    Refresh: "0; url=https://evil.example/",
+    Link: "<https://evil.example/x.js>; rel=preload; as=script",
+    "Alt-Svc": 'h3="evil.example:443"',
+    "X-Accel-Redirect": "/index.html",
+    "X-Accel-Expires": "86400",
+    "X-Accel-Limit-Rate": "1",
+    "X-Accel-Buffering": "no",
+    "X-Accel-Charset": "koi8-r",
+    "Content-Security-Policy": "default-src *",
+    "Content-Security-Policy-Report-Only": "default-src *",
+    "Clear-Site-Data": '"*"',
+    "Service-Worker-Allowed": "/",
+    "Strict-Transport-Security": "max-age=0",
+    NEL: '{"report_to":"x","max_age":86400}',
+    "Report-To": '{"group":"x","max_age":86400,"endpoints":[{"url":"https://evil.example/r"}]}',
+    "Reporting-Endpoints": 'x="https://evil.example/r"',
+    "Origin-Agent-Cluster": "?0",
+    "X-Frame-Options": "ALLOWALL",
+    "X-Content-Type-Options": "none",
+  }
+  const location = url.searchParams.get("location")
+  if (location !== null) headers.Location = location
+  response.writeHead(Number(url.searchParams.get("status") ?? 200), headers)
+  response.end(JSON.stringify({ method: request.method, url: request.url, headers: request.headers }))
+}).listen(8000)
+`
+
+async function start(env = {}) {
+  const name = `vault-image-test-${run}-${started.length}`
+  const flags = Object.entries({ VAULTWARDEN_UPSTREAM: `http://${upstreamName}:8000`, ...env }).flatMap(
+    ([key, value]) => ["-e", `${key}=${value}`]
+  )
+  docker("run", "-d", "--name", name, "--network", network, "-p", `127.0.0.1:${port}:8080`, ...flags, image)
+  started.push(name)
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) return name
+    } catch {
+      // Not listening yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  throw new Error(`${name} didn't start:\n${docker("logs", name)}`)
+}
+
+function stop(name) {
+  docker("rm", "-f", name)
+  started.splice(started.indexOf(name), 1)
+}
+
+// A time limit on every request and its body: an image that obeys the server's `X-Accel-Limit-Rate: 1` would stall.
+const get = async (path, headers = {}) => {
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+    headers,
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+  })
+  const body = await response.text()
+  return { status: response.status, headers: response.headers, body, json: () => JSON.parse(body) }
+}
+
+let failures = 0
+async function check(name, test) {
+  try {
+    await test()
+    console.log(`  ✓ ${name}`)
+  } catch (error) {
+    failures += 1
+    console.log(`  ✗ ${name}\n    ${String(error.message).replaceAll("\n", "\n    ")}`)
+  }
+}
+
+let image = process.env.VAULT_IMAGE
+try {
+  if (!image) {
+    image = `vault-image-test:${run}`
+    console.log(`Building ${image}…`)
+    execFileSync("docker", ["build", "-t", image, "."], { stdio: "inherit" })
+  }
+  docker("network", "create", network)
+  docker(
+    "run",
+    "-d",
+    "--name",
+    upstreamName,
+    "--network",
+    network,
+    nodeImage,
+    "node",
+    "--input-type=module",
+    "-e",
+    upstream
+  )
+  started.push(upstreamName)
+  const proxy = await start()
+
+  console.log("Proxied paths (A-03)")
+  const hidden = [
+    "www-authenticate",
+    "set-cookie",
+    "refresh",
+    "link",
+    "alt-svc",
+    "x-accel-redirect",
+    "x-accel-expires",
+    "x-accel-limit-rate",
+    "x-accel-buffering",
+    "x-accel-charset",
+    "content-security-policy-report-only",
+    "clear-site-data",
+    "service-worker-allowed",
+    "strict-transport-security",
+    "nel",
+    "report-to",
+    "reporting-endpoints",
+  ]
+  for (const path of ["/api/sync", "/identity/connect/token", "/icons/example.org/icon.png", "/attachments/a/b"]) {
+    await check(`${path}: none of the server's headers that act for the origin`, async () => {
+      const response = await get(`${path}?status=401`, { Cookie: "session=client-only" })
+      assert.equal(response.status, 401)
+      for (const header of hidden) assert.equal(response.headers.get(header), null, header)
+      assert.equal(
+        response.headers.get("content-security-policy"),
+        "default-src 'none'; sandbox; frame-ancestors 'none'"
+      )
+      assert.equal(response.headers.get("x-content-type-options"), "nosniff")
+      assert.equal(response.headers.get("x-frame-options"), "DENY")
+      assert.equal(response.headers.get("origin-agent-cluster"), "?1")
+      // X-Accel-Redirect ignored: the server's own body, not the client's index.html.
+      const echo = response.json()
+      assert.equal(echo.headers.cookie, undefined, "the client's cookies reach the server")
+    })
+  }
+
+  await check("a service worker script is never fetched from a proxied path", async () => {
+    assert.equal((await get("/api/sw.js", { "Service-Worker": "script" })).status, 403)
+  })
+
+  const redirects = [
+    ["https://evil.example/stolen?x=1", "/stolen?x=1"],
+    ["HTTP://evil.example:8443/a/b", "/a/b"],
+    ["/api/accounts/profile", "/api/accounts/profile"],
+    ["//evil.example/x", null],
+    ["/\\evil.example/x", null],
+    ["/\t/evil.example/x", null],
+    ["https://evil.example", null],
+    ["https://evil.example//x", null],
+    ["javascript:alert(1)", null],
+    ["evil", null],
+  ]
+  for (const [location, expected] of redirects) {
+    await check(`redirect to ${JSON.stringify(location)} → ${JSON.stringify(expected)}`, async () => {
+      const response = await get(`/api/redirect?status=302&location=${encodeURIComponent(location)}`)
+      assert.equal(response.status, 302)
+      assert.equal(response.headers.get("location"), expected)
+    })
+  }
+
+  console.log("The client's own files")
+  for (const path of ["/", "/index.html", "/theme-init.js"]) {
+    await check(`${path}: the client's headers`, async () => {
+      const response = await get(path)
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get("origin-agent-cluster"), "?1")
+      assert.match(response.headers.get("content-security-policy") ?? "", /script-src /)
+      assert.equal(response.headers.get("set-cookie"), null)
+    })
+  }
+
+  stop(proxy)
+} finally {
+  for (const name of [...started].reverse()) docker("rm", "-f", name)
+  try {
+    docker("network", "rm", network)
+  } catch {
+    // Not created.
+  }
+  if (!process.env.VAULT_IMAGE && image) {
+    try {
+      docker("rmi", image)
+    } catch {
+      // Not built.
+    }
+  }
+}
+
+if (failures > 0) {
+  console.log(`\n${failures} failed`)
+  process.exit(1)
+}
+console.log("\nAll passed")

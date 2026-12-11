@@ -335,7 +335,13 @@ That holds only when the server can't change the client's code, so the two modes
   and reporting headers (`NEL`, `Report-To`, `Reporting-Endpoints`) are removed; and every proxied answer gets
   `Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`
   and `X-Frame-Options: DENY`, so any HTML the server returns runs with no script, in an opaque origin. The client's
-  own policy adds `worker-src 'none'`. Dropping `Clear-Site-Data` also keeps the server from wiping this device's
+  own policy adds `worker-src 'none'`. The server can't make the browser show its own sign-in dialog on the client's
+  host (`WWW-Authenticate` is removed: what the user typed there, likely the master password, would go to the server),
+  set or read cookies there (`Set-Cookie` removed, `Cookie` never forwarded), send the browser elsewhere (`Refresh`
+  removed, and a redirect keeps only its path on this host, or is dropped when it isn't a plain path), preload
+  anything (`Link`, `Alt-Svc`) or steer the image's nginx (`X-Accel-*` ignored). Both locations send
+  `Origin-Agent-Cluster: ?1`. `pnpm test:image` (run by CI) starts the image in front of a fake server that sends every
+  one of these headers and checks what comes out. Dropping `Clear-Site-Data` also keeps the server from wiping this device's
   [organization trust records](#organization-trust-on-each-device): the client would ask again rather than trust a
   key, but the pins that would show a swapped key would be gone. Run it on a host the Vaultwarden administrators don't control, ideally
   managed by other people.
