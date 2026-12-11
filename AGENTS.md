@@ -21,9 +21,11 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   an item's encrypted password into its website. Anything sent to the server that derives from decrypted data must
   go through a guard like `iconHost` (`src/lib/vault/filter.ts`). Error messages carry no secret material.
 - **Verify before decrypting.** Type 2 EncStrings are MAC-checked before decryption; unauthenticated type 0 values are
-  accepted only with a legacy key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
-  (KDF settings come from the server before sign-in), and keep cipher and organization keys at 64 bytes; only the
-  user key may be a legacy 32-byte key.
+  refused under any key with a MAC key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
+  (KDF settings come from the server before sign-in). Every key is 64 bytes, the user key included: a type 0 protected
+  user key or a 32-byte user key is refused at sign-in and unlock (`openUserKey`, `src/lib/crypto/account-keys.ts`),
+  so a server can't downgrade an account to unauthenticated encryption. Such an account is migrated in a stock
+  Bitwarden client.
 - **Writes keep what they don't model.** An edit is built from the encrypted item as the server sent it
   (`VaultItem.encrypted`), re-encrypting only the values that changed under the key that decrypts the item
   (`src/lib/vault/payload.ts`). Never rebuild an item from the view model: passkeys, password history, URI match

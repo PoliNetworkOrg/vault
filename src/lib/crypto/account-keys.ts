@@ -1,4 +1,6 @@
-import { encryptBytes } from "./enc-string"
+import { UserFacingError } from "@/lib/user-error"
+
+import { EncType, decryptBytes, encryptBytes, parseEncString } from "./enc-string"
 import { type Bytes, bytesToBase64 } from "./encoding"
 import { type KdfConfig, KdfType, deriveMasterKey, hashMasterKey, stretchMasterKey } from "./kdf"
 import { importSymmetricKey } from "./symmetric-key"
@@ -51,4 +53,34 @@ export async function generateAccountKeys(password: string, email: string, kdf: 
     masterPasswordHash,
     masterKey,
   }
+}
+
+/**
+ * The account's keys are in a format from before 2019: a user key encrypted with the bare master key (type 0, no MAC)
+ * or a 32-byte user key with no MAC key. Both are refused, so a server can't downgrade the account to unauthenticated
+ * encryption; a stock Bitwarden client migrates such an account.
+ */
+export class LegacyAccountError extends UserFacingError {
+  constructor() {
+    super(
+      "This account's encryption keys are in an old format this client doesn't accept. Sign in once with a stock " +
+        "Bitwarden client to migrate the account, then try again."
+    )
+  }
+}
+
+/** Refuses a protected user key that isn't a type 2 (authenticated) EncString, before anything is derived from it. */
+export function assertModernProtectedUserKey(protectedUserKey: string): void {
+  if (parseEncString(protectedUserKey).type !== EncType.AesCbc256HmacSha256) throw new LegacyAccountError()
+}
+
+/**
+ * Opens the protected user key with the master key: only a type 2 EncString under the stretched master key, holding a
+ * 64-byte key (encryption and MAC halves). A wrong password fails the MAC check (`DecryptionError`).
+ */
+export async function openUserKey(protectedUserKey: string, masterKey: Bytes): Promise<Bytes> {
+  assertModernProtectedUserKey(protectedUserKey)
+  const userKey = await decryptBytes(protectedUserKey, await stretchMasterKey(masterKey))
+  if (userKey.length !== 64) throw new LegacyAccountError()
+  return userKey
 }

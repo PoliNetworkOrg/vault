@@ -4,8 +4,8 @@ import * as node from "node:crypto"
 
 import { describe, expect, it } from "vite-plus/test"
 
-import { DEFAULT_KDF, generateAccountKeys } from "./account-keys"
-import { PrivateKey } from "./enc-string"
+import { DEFAULT_KDF, LegacyAccountError, generateAccountKeys, openUserKey } from "./account-keys"
+import { DecryptionError, PrivateKey } from "./enc-string"
 import { type KdfConfig, KdfType } from "./kdf"
 
 function nodeMasterKey(password: string, email: string, kdf: KdfConfig): Buffer {
@@ -78,6 +78,45 @@ describe.each<[string, KdfConfig]>([
     const sealed = node.publicEncrypt({ key: publicKey, oaepHash: "sha1" }, secret)
     expect(Buffer.from(await new PrivateKey(new Uint8Array(der)).decrypt(`4.${sealed.toString("base64")}`))).toEqual(
       secret
+    )
+  })
+})
+
+describe("opening the user key (F11)", () => {
+  const masterKey = node.randomBytes(32)
+  const stretched = nodeStretch(masterKey)
+  const b64 = (bytes: Buffer) => bytes.toString("base64")
+
+  function type2(plaintext: Buffer, key: Buffer): string {
+    const iv = node.randomBytes(16)
+    const cipher = node.createCipheriv("aes-256-cbc", key.subarray(0, 32), iv)
+    const data = Buffer.concat([cipher.update(plaintext), cipher.final()])
+    const mac = node.createHmac("sha256", key.subarray(32)).update(iv).update(data).digest()
+    return `2.${b64(iv)}|${b64(data)}|${b64(mac)}`
+  }
+
+  it("opens a 64-byte user key protected by the stretched master key", async () => {
+    const userKey = node.randomBytes(64)
+    expect(Buffer.from(await openUserKey(type2(userKey, stretched), new Uint8Array(masterKey)))).toEqual(userKey)
+  })
+
+  it("fails the MAC check with another master key", async () => {
+    const other = new Uint8Array(node.randomBytes(32))
+    await expect(openUserKey(type2(node.randomBytes(64), stretched), other)).rejects.toBeInstanceOf(DecryptionError)
+  })
+
+  it("refuses a user key encrypted with the bare master key (type 0), before decrypting anything", async () => {
+    const iv = node.randomBytes(16)
+    const cipher = node.createCipheriv("aes-256-cbc", masterKey, iv)
+    const data = Buffer.concat([cipher.update(node.randomBytes(64)), cipher.final()])
+    await expect(openUserKey(`0.${b64(iv)}|${b64(data)}`, new Uint8Array(masterKey))).rejects.toBeInstanceOf(
+      LegacyAccountError
+    )
+  })
+
+  it("refuses a 32-byte user key, which has no MAC key", async () => {
+    await expect(openUserKey(type2(node.randomBytes(32), stretched), new Uint8Array(masterKey))).rejects.toBeInstanceOf(
+      LegacyAccountError
     )
   })
 })
