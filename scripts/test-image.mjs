@@ -4,11 +4,11 @@
 //   pnpm test:image                       builds the image (VITE_SSO_ONLY as published), then tests it
 //   VAULT_IMAGE=vault:local pnpm test:image   tests an image already built
 //
-// It starts two containers on a network of their own (a fake upstream that sends every abusive header, and the
-// image in front of it), publishes the image on 127.0.0.1:${VAULT_IMAGE_TEST_PORT:-8185}, and removes all three at
-// the end. Nothing else is touched.
+// It starts containers on a network of their own (a fake upstream that sends every abusive header, and the image in
+// front of it, once per configuration), publishes the image on 127.0.0.1:${VAULT_IMAGE_TEST_PORT:-8185}, and removes
+// them and the network at the end. Nothing else is touched.
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 
 const port = Number(process.env.VAULT_IMAGE_TEST_PORT ?? 8185)
@@ -202,7 +202,51 @@ try {
     })
   }
 
+  console.log("The client's address for Vaultwarden (A-09)")
+  // This test reaches the image through Docker's port publishing, from a private address: a trusted proxy by default.
+  const echo = async (headers) => (await get("/api/echo", headers)).json().headers
+  const direct = (await echo({}))["x-real-ip"]
+  await check(`without X-Forwarded-For, the connecting address (${direct})`, async () => {
+    assert.match(direct, /^[0-9a-f.:]+$/)
+    assert.equal((await echo({}))["x-forwarded-for"], direct)
+  })
+  await check("through a trusted proxy, the client's address from X-Forwarded-For", async () => {
+    const headers = await echo({ "X-Forwarded-For": "203.0.113.7" })
+    assert.equal(headers["x-real-ip"], "203.0.113.7")
+    assert.equal(headers["x-forwarded-for"], `203.0.113.7, ${direct}`)
+  })
+  await check("through a chain of trusted proxies, the first untrusted address", async () => {
+    const headers = await echo({ "X-Forwarded-For": "198.51.100.1, 203.0.113.7, 10.1.2.3" })
+    assert.equal(headers["x-real-ip"], "203.0.113.7")
+  })
+  await check("CF-Connecting-IP passes unchanged", async () => {
+    assert.equal((await echo({ "CF-Connecting-IP": "198.51.100.9" }))["cf-connecting-ip"], "198.51.100.9")
+  })
   stop(proxy)
+
+  const strict = await start({ TRUSTED_PROXY_CIDRS: "192.0.2.0/24" })
+  await check("from a proxy outside TRUSTED_PROXY_CIDRS, X-Forwarded-For can't choose the address", async () => {
+    const headers = await echo({ "X-Forwarded-For": "203.0.113.7" })
+    assert.equal(headers["x-real-ip"], direct)
+    assert.equal(headers["x-forwarded-for"], `203.0.113.7, ${direct}`)
+  })
+  stop(strict)
+
+  await check("a TRUSTED_PROXY_CIDRS that isn't a list of ranges stops the container", async () => {
+    // Started detached: a container that refuses the value has exited (non-zero) within seconds; one that took it is
+    // still serving.
+    const name = `vault-image-test-${run}-bad`
+    docker("run", "-d", "--name", name, "-e", "TRUSTED_PROXY_CIDRS=10.0.0.0/8;include /etc/passwd", image)
+    started.push(name)
+    let state = ""
+    for (let attempt = 0; attempt < 50 && !state.startsWith("exited"); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      state = docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name)
+    }
+    assert.match(state, /^exited [1-9]/, `the container is ${state}`)
+    const logs = spawnSync("docker", ["logs", name], { encoding: "utf8" })
+    assert.match(logs.stdout + logs.stderr, /not an address range/)
+  })
 } finally {
   for (const name of [...started].reverse()) docker("rm", "-f", name)
   try {

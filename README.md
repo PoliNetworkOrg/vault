@@ -305,6 +305,17 @@ docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 ghcr.io/po
 Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`;
 see [Single sign-on](#single-sign-on).
 
+**The client's address.** Vaultwarden counts login attempts per address and logs it; by default it reads
+`X-Real-IP`. The image sets that header to the client's own address, taken from `X-Forwarded-For` only through the
+proxies in `TRUSTED_PROXY_CIDRS` (space- or comma-separated ranges; default the private ranges `10.0.0.0/8
+172.16.0.0/12 192.168.0.0/16 fc00::/7`), walking back past each trusted one (`real_ip_recursive`). Set it to your
+ingress's network: a client that reaches the image through a proxy outside it can't choose its address, and an empty
+value trusts no proxy (every client then shares the ingress's address and its rate limit). `X-Forwarded-For` goes on
+as the chain the proxies reported plus the one that connected. Other headers pass unchanged, Cloudflare's
+`CF-Connecting-IP` included, for a Vaultwarden configured with `IP_HEADER=CF-Connecting-IP`: that header is only as
+trustworthy as the ingress, which must accept traffic from Cloudflare alone or set it itself. A value that isn't a
+list of ranges stops the container at start.
+
 **Deploy a fixed build, and check where it came from.** `latest` moves with every push. Each build is also tagged
 `sha-<commit>` (the first seven characters of the commit it was built from), a tag that is never reused, and the
 workflow's summary lists the manifest's digest. Deploy by that tag or, better, by digest

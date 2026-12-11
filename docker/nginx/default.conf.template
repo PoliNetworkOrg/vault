@@ -13,6 +13,14 @@ map $upstream_http_location $same_origin_location {
     "~^[Hh][Tt][Tt][Pp][Ss]?://[A-Za-z0-9.:\[\]-]+(?<path>/(?![/\\\\])[A-Za-z0-9._~!$&'()*+,;=:@%/?#-]*)$" $path;
 }
 
+# The chain of addresses for Vaultwarden: what the trusted proxies said, then the proxy that connected here. With
+# `real_ip_*` (conf.d/real-ip.conf, from TRUSTED_PROXY_CIDRS), $remote_addr is already the client's own address, so
+# $proxy_add_x_forwarded_for would name it twice.
+map $http_x_forwarded_for $forwarded_for {
+    ""      $realip_remote_addr;
+    default "$http_x_forwarded_for, $realip_remote_addr";
+}
+
 server {
     listen 8080;
     listen [::]:8080;
@@ -79,8 +87,10 @@ server {
         proxy_set_header Host $host;
         # The client authenticates with a bearer token; no cookie of its host is the server's business.
         proxy_set_header Cookie "";
+        # The client's address (through trusted proxies only, see real-ip.conf), which Vaultwarden reads by default
+        # for its login rate limits and logs. CF-Connecting-IP, like every other request header, passes unchanged.
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $forwarded_for;
         proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
