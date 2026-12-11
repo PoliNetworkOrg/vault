@@ -131,7 +131,8 @@ encryption, server version 2024.2.0 and later):
   yes/no field must be yes or no. The view reads text just as strictly: an item holding binary data where text
   belongs is shown as one that couldn't be decrypted, not as garbled characters. The client refuses to move an item
   holding a passkey (this client doesn't show passkeys), a linked field with a value, data of another item type, a
-  value that isn't text, or an attachment other than its own version history (checked by downloading it and reading
+  value that isn't text, encrypted data anywhere the item view doesn't read (a property it doesn't know, or one
+  whose name only spells a known place, like `"login.password"`), or an attachment other than its own version history (checked by downloading it and reading
   it as this item's history). It says the item can't be moved safely here, and doesn't suggest another Bitwarden
   app as a way round: their move has none of these checks and hands the organization everything the item holds,
   seen or not, so check such an item in that app first. What can't be ruled out is a text value swapped in from

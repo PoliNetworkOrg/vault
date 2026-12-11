@@ -10,7 +10,7 @@ import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 import { HISTORY_FILE_NAME, serializeHistoryFile } from "./history"
 import { type BuildShareOptions, ShareRefusedError, buildShareRequest as build } from "./share"
 import type { AttachmentReader } from "./share-guard"
-import { unmodelledEncStrings } from "./share-guard"
+import { unrecognisedPlaces } from "./share-guard"
 import { decryptUri } from "./uri-checksum"
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
@@ -287,11 +287,11 @@ describe("values planted outside the modelled fields (NEW-3)", () => {
 
   it("finds nothing to refuse in an ordinary item", async () => {
     const { userKey } = await keys()
-    expect(unmodelledEncStrings(personalItem(userKey))).toEqual([])
+    expect(unrecognisedPlaces(personalItem(userKey))).toEqual([])
     // Plain text that merely starts like an EncString, and the server's attachment bookkeeping ("1.2 KB").
     const plain = { ...personalItem(userKey), futureVersion: "2.0 beta" }
     plain.attachments = [{ ...plain.attachments![0]!, sizeName: "1.2 KB" }]
-    expect(unmodelledEncStrings(plain)).toEqual([])
+    expect(unrecognisedPlaces(plain)).toEqual([])
   })
 
   it.each<[string, (cipher: Cipher, value: string) => Cipher]>([
@@ -316,7 +316,7 @@ describe("values planted outside the modelled fields (NEW-3)", () => {
   ])("refuses to move an item with an EncString in %s, and re-encrypts nothing", async (_, plant) => {
     const { userKey, user, org } = await keys()
     const cipher = plant(personalItem(userKey), planted(userKey))
-    expect(unmodelledEncStrings(cipher)).toHaveLength(1)
+    expect(unrecognisedPlaces(cipher)).toHaveLength(1)
     await expect(buildShareRequest({ cipher, userKey: user, orgKey: org, ...options })).rejects.toThrow(
       ShareRefusedError
     )

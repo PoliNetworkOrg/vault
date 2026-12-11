@@ -47,9 +47,9 @@ export interface BuildShareOptions {
  * key changes, so every encrypted value is encrypted again under the new one:
  *
  * - With `itemKey` (every server that stores item keys): the item gets a new item key, wrapped under the
- *   organization key. Every EncString in the item, wherever it is (passkeys, password history, URI checksums, linked
- *   fields and fields from newer servers included), is decrypted with the key that encrypts it now (its old item key,
- *   else the user key; MAC verified) and encrypted under the new item key with a fresh IV. Attachment keys and names,
+ *   organization key. Every EncString in the item, each at a place the move guard classified (`share-guard.ts`), is
+ *   decrypted with the key that encrypts it now (its old item key, else the user key; MAC verified) and encrypted
+ *   under the new item key with a fresh IV. Attachment keys and names,
  *   the version history file's included, are wrapped again through `attachments2`; their files are encrypted with
  *   their own key and don't change. Only the item's version history files may go along (`share-guard.ts`).
  * - Without (older servers): an item with its own key keeps every value and only has its key wrapped again; any

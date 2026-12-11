@@ -21,7 +21,7 @@ import { decryptUri } from "./uri-checksum"
  * - `refused`: an item holding it isn't re-encrypted at all.
  *
  * Every place where the move may re-encrypt an EncString is listed here; an EncString anywhere else refuses the move
- * (`unmodelledEncStrings`). The test in `share-guard.test.ts` renders the item view to prove every `shown` place is
+ * (`unrecognisedPlaces`). The test in `share-guard.test.ts` renders the item view to prove every `shown` place is
  * shown, and plants key material in every place, so a place can't be added without either.
  */
 export const movePolicy = {
@@ -70,7 +70,56 @@ export const movePolicy = {
   "sshKey.keyFingerprint": "shown",
 } as Record<string, "shown" | "checked" | "replaced" | "refused">
 
-const knownPaths = new Set(Object.keys(movePolicy))
+/**
+ * A place in an item, as a list of structural segments: a property name, or `ENTRY` for any entry of a list. Paths
+ * are never joined into one string, so a property the server names `"login.password"` or `"fields[].value"` is one
+ * segment that matches no place, not the place it spells (CR-15).
+ */
+export const ENTRY = null
+export type PathSegment = string | typeof ENTRY
+export type ItemPath = readonly PathSegment[]
+
+/** `movePolicy`'s keys as structural paths: `.` separates properties, a trailing `[]` is a list's entry. */
+function parsePolicyPath(path: string): PathSegment[] {
+  return path.split(".").flatMap((part) => (part.endsWith("[]") ? [part.slice(0, -2), ENTRY] : [part]))
+}
+
+/** An unambiguous key for a structural path: JSON keeps `"a.b"` apart from `"a"` then `"b"`, and an entry is `null`. */
+const pathKey = (path: ItemPath) => JSON.stringify(path)
+
+const policyByPath = new Map(Object.entries(movePolicy).map(([path, rule]) => [pathKey(parsePolicyPath(path)), rule]))
+
+/** The rule for a structural path, or undefined for a place this client doesn't model. */
+export function ruleAt(path: ItemPath): (typeof movePolicy)[string] | undefined {
+  return policyByPath.get(pathKey(path))
+}
+
+/**
+ * Whether the move, or a migrating edit, may re-encrypt an EncString at `path`: only places the guard classified as
+ * shown, checked or replaced. `rekeyItem` refuses anything else, as a second line behind `inspectMove`.
+ */
+export function mayReencryptAt(path: ItemPath): boolean {
+  const rule = ruleAt(path)
+  return rule === "shown" || rule === "checked" || rule === "replaced"
+}
+
+/**
+ * The item's top-level properties that may hold EncStrings: the ones the item view decrypts and shows (`decryptCipher`
+ * and the password history), and the item's own key. An EncString under any other property (the newer servers'
+ * `bankAccount`, `driversLicense` or `passport`, or anything the server adds) refuses the move, whatever its name.
+ * `share-guard.test.ts` checks this list against the policy and against what `decryptCipher` reads.
+ */
+export const ITEM_FIELDS: ReadonlySet<string> = new Set([
+  "name",
+  "notes",
+  "key",
+  "login",
+  "card",
+  "identity",
+  "sshKey",
+  "fields",
+  "passwordHistory",
+])
 
 /** The type-specific sections and the type each belongs to: a section of another type isn't shown. */
 const sections = {
@@ -80,38 +129,61 @@ const sections = {
   sshKey: CipherType.SshKey,
 } as const
 
-/** A serialized EncString, the same test the share path re-encrypts by: `<type>.<base64>` parts joined by `|`. */
-const ENC_STRING = /^\d+\.[A-Za-z0-9+/]+={0,2}(\|[A-Za-z0-9+/]+={0,2})*$/
+/** A property name that reads as a path (`.`, `[` or `]`): no Bitwarden item has one, and it only serves confusion. */
+const AMBIGUOUS_NAME = /[.[\]]/
 
-/**
- * The EncStrings of `value` with their paths, `[]` for list entries, skipping the server's bookkeeping at the top.
- */
-function encStrings(value: unknown): [path: string, value: string][] {
-  const found: [string, string][] = []
-  const walk = (entry: unknown, path: string) => {
+/** A path as the guard reports it: JSON, so `["login.password"]` reads apart from `["login","password"]`. */
+const describePath = (path: ItemPath) => pathKey(path)
+
+/** A serialized EncString, the same test the share path re-encrypts by: `<type>.<base64>` parts joined by `|`. */
+export const ENC_STRING = /^\d+\.[A-Za-z0-9+/]+={0,2}(\|[A-Za-z0-9+/]+={0,2})*$/
+
+interface Walked {
+  /** Every EncString with its structural path. */
+  found: [path: ItemPath, value: string][]
+  /** Every property name that reads as a path, with where it is. */
+  ambiguous: ItemPath[]
+}
+
+/** The EncStrings of `value` with their structural paths, skipping the server's bookkeeping at the top. */
+function walkItem(value: unknown): Walked {
+  const walked: Walked = { found: [], ambiguous: [] }
+  const walk = (entry: unknown, path: PathSegment[]) => {
     if (typeof entry === "string") {
-      if (ENC_STRING.test(entry)) found.push([path, entry])
+      if (ENC_STRING.test(entry)) walked.found.push([path, entry])
     } else if (Array.isArray(entry)) {
-      for (const item of entry) walk(item, `${path}[]`)
+      for (const item of entry) walk(item, [...path, ENTRY])
     } else if (entry !== null && typeof entry === "object") {
-      for (const [key, item] of Object.entries(entry)) walk(item, path ? `${path}.${key}` : key)
+      for (const [key, item] of Object.entries(entry)) {
+        if (AMBIGUOUS_NAME.test(key)) walked.ambiguous.push([...path, key])
+        walk(item, [...path, key])
+      }
     }
   }
   if (value !== null && typeof value === "object") {
-    for (const [key, entry] of Object.entries(value)) if (!responseOnly.has(key)) walk(entry, key)
+    for (const [key, entry] of Object.entries(value)) {
+      if (responseOnly.has(key)) continue
+      if (AMBIGUOUS_NAME.test(key)) walked.ambiguous.push([key])
+      walk(entry, [key])
+    }
   }
-  return found
+  return walked
 }
 
-const encStringPaths = (value: unknown) => encStrings(value).map(([path]) => path)
+const encStrings = (value: unknown) => walkItem(value).found
 
 /**
- * The paths of the item where an EncString sits outside the places this client models (`movePolicy`). Server
- * bookkeeping that a move doesn't send back (`responseOnly`) is skipped; attachments are checked on their own
- * (`checkAttachments`).
+ * What the guard doesn't recognise in the item, as JSON paths: an EncString outside the places this client models
+ * (`movePolicy`, matched segment by segment) or under a top-level property the item view doesn't show
+ * (`ITEM_FIELDS`), and any property whose name reads as a path. Server bookkeeping that a move doesn't send back
+ * (`responseOnly`) is skipped; attachments are checked on their own (`checkAttachments`).
  */
-export function unmodelledEncStrings(cipher: object): string[] {
-  return encStringPaths(cipher).filter((path) => !knownPaths.has(path))
+export function unrecognisedPlaces(cipher: object): string[] {
+  const { found, ambiguous } = walkItem(cipher)
+  return [
+    ...ambiguous,
+    ...found.map(([path]) => path).filter((path) => !ITEM_FIELDS.has(path[0] as string) || ruleAt(path) === undefined),
+  ].map(describePath)
 }
 
 /** What a move or a migrating edit looks at: the item's values as they will be sent, and its attachments. */
@@ -171,7 +243,7 @@ export async function inspectMove(
   read: AttachmentReader = defaultReader
 ): Promise<MoveInspection> {
   try {
-    if (unmodelledEncStrings(subject).length > 0) {
+    if (unrecognisedPlaces(subject).length > 0) {
       throw new Obstacle(`This item holds encrypted data this app doesn't recognise. ${ANOTHER_APP}`)
     }
     checkStructure(subject)
@@ -212,7 +284,7 @@ function checkStructure(subject: MoveSubject) {
   }
   for (const [section, type] of Object.entries(sections)) {
     if (type === subject.type) continue
-    if (encStringPaths({ [section]: subject[section] }).length > 0) {
+    if (encStrings({ [section]: subject[section] }).length > 0) {
       throw new Obstacle(`This item holds data of another item type, which this app doesn't show. ${ANOTHER_APP}`)
     }
   }
@@ -238,7 +310,7 @@ function hasControlCharacters(text: string): boolean {
  * while the move re-encrypts its bytes. Returns the texts by EncString, for `checkValues`.
  */
 async function checkShown(subject: MoveSubject, itemKey: SymmetricKey): Promise<Map<string, string>> {
-  const values = new Set(encStrings(subject).flatMap(([path, value]) => (movePolicy[path] === "shown" ? [value] : [])))
+  const values = new Set(encStrings(subject).flatMap(([path, value]) => (ruleAt(path) === "shown" ? [value] : [])))
   const notText = new Obstacle(
     `Part of this item isn't text where the item view shows text, so it may hold data you can't see. ${ANOTHER_APP}`
   )

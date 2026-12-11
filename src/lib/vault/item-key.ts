@@ -31,7 +31,7 @@ import { UserFacingError } from "@/lib/user-error"
 import { itemKeySupportSeen, rememberItemKeySupport } from "./account-trust"
 import { HISTORY_FILE_NAME } from "./history-file-name"
 import { type TrustStore, trustStore } from "./org-trust-store"
-import { ANOTHER_APP, type MovableAttachment } from "./share-guard"
+import { ANOTHER_APP, ENC_STRING, ENTRY, type ItemPath, type MovableAttachment, mayReencryptAt } from "./share-guard"
 import { decryptUri } from "./uri-checksum"
 
 export const ITEM_KEY_MIN_SERVER_VERSION = "2024.2.0"
@@ -131,16 +131,30 @@ export async function newItemKey(ownerKey: SymmetricKey): Promise<NewItemKey> {
 /** Re-encrypting the item would lose part of it, so it isn't done. The message says why, without any value. */
 export class ShareRefusedError extends UserFacingError {}
 
-/** A serialized EncString: `<type>.<base64>` parts joined by `|`. Dates, numbers and ids never look like this. */
-const ENC_STRING = /^\d+\.[A-Za-z0-9+/]+={0,2}(\|[A-Za-z0-9+/]+={0,2})*$/
-
-/** Every string in `value` that is an EncString, re-encrypted; everything else as it was. */
-export async function reencryptTree(value: unknown, reencrypt: (value: string) => Promise<string>): Promise<unknown> {
-  if (typeof value === "string") return ENC_STRING.test(value) ? reencrypt(value) : value
-  if (Array.isArray(value)) return Promise.all(value.map((entry) => reencryptTree(entry, reencrypt)))
+/**
+ * Every string in `value` that is an EncString, re-encrypted; everything else as it was. `path` is where `value` sits
+ * in the item, segment by segment (`ItemPath`): an EncString at a place the move guard doesn't let be re-encrypted
+ * (`mayReencryptAt`) refuses the whole operation, so nothing the guard didn't classify is ever encrypted under another
+ * key, even if a caller skipped the guard.
+ */
+export async function reencryptTree(
+  value: unknown,
+  reencrypt: (value: string) => Promise<string>,
+  path: ItemPath = []
+): Promise<unknown> {
+  if (typeof value === "string") {
+    if (!ENC_STRING.test(value)) return value
+    if (!mayReencryptAt(path)) {
+      throw new ShareRefusedError(`This item holds encrypted data this app doesn't recognise. ${ANOTHER_APP}`)
+    }
+    return reencrypt(value)
+  }
+  if (Array.isArray(value)) return Promise.all(value.map((entry) => reencryptTree(entry, reencrypt, [...path, ENTRY])))
   if (value !== null && typeof value === "object") {
     const entries = await Promise.all(
-      Object.entries(value).map(async ([key, entry]) => [key, await reencryptTree(entry, reencrypt)] as const)
+      Object.entries(value).map(
+        async ([key, entry]) => [key, await reencryptTree(entry, reencrypt, [...path, key])] as const
+      )
     )
     return Object.fromEntries(entries)
   }
@@ -248,9 +262,9 @@ export interface RekeyOptions {
 }
 
 /**
- * The item encrypted again under a new item key: every EncString in the body, wherever it is (passkeys, password
- * history, linked fields, fields from newer servers included), decrypted with `from` (MAC verified) and encrypted
- * under the new key with a fresh IV; attachments' keys and names re-wrapped through `attachments2`; `key` set to the
+ * The item encrypted again under a new item key: every EncString in the body, each at a place the move guard
+ * classified (`mayReencryptAt`; an EncString anywhere else refuses), decrypted with `from` (MAC verified) and
+ * encrypted under the new key with a fresh IV; attachments' keys and names re-wrapped through `attachments2`; `key` set to the
  * new key wrapped under the owner's key. Websites keep a checksum only if theirs verified under `from`
  * (`vouchedUris`). Anything that can't be re-encrypted refuses the whole operation (`ShareRefusedError`) rather than
  * send an item that would lose part of itself.

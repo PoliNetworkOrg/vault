@@ -33,12 +33,12 @@ const { ItemDetail } = await import("@/features/vault/item-detail")
 const { PasswordHistoryRows } = await import("@/features/vault/history/password-history")
 const { decryptCipher } = await import("./decrypt")
 const { HISTORY_FILE_NAME, serializeHistoryFile } = await import("./history")
-const { newItemKey } = await import("./item-key")
+const { ShareRefusedError, newItemKey, rekeyItem } = await import("./item-key")
 const { migrateToItemKey } = await import("./mutations")
 const { decryptPasswordHistory } = await import("./password-history")
 const { responseOnly } = await import("./payload")
 const { buildShareRequest } = await import("./share")
-const { inspectMove, movePolicy, shareObstacle } = await import("./share-guard")
+const { ITEM_FIELDS, inspectMove, movePolicy, shareObstacle, unrecognisedPlaces } = await import("./share-guard")
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
 
@@ -241,6 +241,82 @@ describe("the review's proofs of concept (B-1, B-2)", () => {
     expect(view).toContain(secret.replaceAll("&", "&amp;"))
     expect(await shareObstacle(cipher, user, noDownloads)).toBeNull()
     expect((await handedOver(cipher, "login.totp", keyring)).toString()).toBe(secret)
+  })
+})
+
+// CR-15: the guard once named places by joining property names with "." and "[]", so a property the server named
+// "login.password" matched the modelled place it spells, though the item view reads only the real `login.password`.
+describe("property names that spell another place (CR-15)", () => {
+  const variants: [string, (userKey: Buffer, secret: string) => Record<string, unknown>][] = [
+    ['a top-level "login.password"', (userKey, secret) => ({ "login.password": encrypt(secret, userKey) })],
+    ['a top-level "fields[].value"', (userKey, secret) => ({ "fields[].value": encrypt(secret, userKey) })],
+    [
+      'login["uris[]"]',
+      (userKey, secret) => ({
+        login: { ...harmless(userKey).login, "uris[]": { uri: encrypt(secret, userKey) } },
+      }),
+    ],
+    [
+      'a top-level "passwordHistory[]"',
+      (userKey, secret) => ({ "passwordHistory[]": { password: encrypt(secret, userKey) } }),
+    ],
+  ]
+
+  it.each(variants)("refuses %s, unseen in the view, for the move and the migrating edit", async (_, plant) => {
+    const keyring = await keys()
+    const { userKey, user, org } = keyring
+    const secret = "keyless item B's real password"
+    const cipher = harmless(userKey, plant(userKey, secret))
+    // The item view never shows it: it reads only the real places.
+    expect(await rendered(cipher, user)).not.toContain(secret)
+    expect(unrecognisedPlaces(cipher)).not.toEqual([])
+    expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/doesn't recognise/)
+    await expect(
+      buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, itemKey: await newItemKey(org) })
+    ).rejects.toThrow(/doesn't recognise/)
+    await expect(buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, itemKey: null })).rejects.toThrow(
+      /doesn't recognise/
+    )
+    expect(await migrates(cipher, user)).toBe(false)
+  })
+
+  it.each(variants)("never re-encrypts %s, even past the guard", async (_, plant) => {
+    const { userKey, user } = await keys()
+    const cipher = harmless(userKey, plant(userKey, "keyless item B's real password"))
+    await expect(
+      rekeyItem({ body: editBody(cipher), attachments: [], from: user, to: await newItemKey(user) })
+    ).rejects.toBeInstanceOf(ShareRefusedError)
+  })
+
+  it("refuses any property name that reads as a path, even without an EncString below it", async () => {
+    const { userKey, user } = await keys()
+    for (const name of ["a.b", "uris[]", "x]"]) {
+      const cipher = harmless(userKey, { login: { ...harmless(userKey).login, [name]: "plain text" } })
+      expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/doesn't recognise/)
+      expect(await migrates(cipher, user)).toBe(false)
+    }
+  })
+
+  it.each(["bankAccount", "driversLicense", "passport", "data", "secureNote"])(
+    "refuses an EncString under the unknown top-level property %s",
+    async (field) => {
+      const { userKey, user } = await keys()
+      const secret = encrypt("keyless item C's password", userKey)
+      for (const value of [secret, { password: secret }, { login: { password: secret } }, [{ name: secret }]]) {
+        const cipher = harmless(userKey, { [field]: value })
+        expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/doesn't recognise/)
+        expect(await migrates(cipher, user)).toBe(false)
+      }
+    }
+  )
+
+  it("allows EncStrings only under the top-level properties the item view reads", () => {
+    const firstSegments = new Set(Object.keys(movePolicy).map((path) => path.split(".")[0]!.replace(/\[\]$/, "")))
+    expect(new Set(ITEM_FIELDS)).toEqual(firstSegments)
+    // What `decryptCipher` decrypts, beside the item's own key and its password history (`decryptPasswordHistory`).
+    expect([...ITEM_FIELDS].sort()).toEqual(
+      ["card", "fields", "identity", "key", "login", "name", "notes", "passwordHistory", "sshKey"].sort()
+    )
   })
 })
 

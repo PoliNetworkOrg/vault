@@ -101,7 +101,12 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     authenticator key included, and it decodes as text: strict UTF-8 without control characters other than tab and
     line breaks, decrypted once in `checkShown`), `checked` (it must decrypt to its kind: a 64-byte item key, a
     checksum that matches; the authenticator key must also parse and a yes/no field be "true" or "false"),
-    `replaced` or `refused` (passkeys, which this client doesn't show). The view decrypts text strictly too
+    `replaced` or `refused` (passkeys, which this client doesn't show). Places are paths of segments, matched segment
+    by segment, never joined into one string: a property the server names `"login.password"` is not the password
+    field. Any property name holding `.`, `[` or `]`, and any EncString under a top-level property other than
+    `ITEM_FIELDS` (what `decryptCipher` and the password history read, and the item key), refuses the move; and
+    `reencryptTree` refuses an EncString at any place `mayReencryptAt` doesn't allow, even past the guard. The view
+    decrypts text strictly too
     (`decryptString` throws `NotTextError`): binary plaintext, such as a key planted where text belongs, marks the
     item broken instead of being shown as replacement characters while a move would re-encrypt its bytes. A linked
     field holding a value, an EncString anywhere else, a section of another item type, or any attachment other than the
