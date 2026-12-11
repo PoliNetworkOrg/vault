@@ -5,7 +5,8 @@ import type { Vault, VaultItem } from "./decrypt"
 import { type ItemDraft, decryptDraft, draftChanged } from "./draft"
 import { type HistoryVersion, applySnapshot, visibleVersions } from "./history"
 import { loadHistory } from "./history-store"
-import { type SavedEdit, keyFor, updateItem } from "./mutations"
+import { type SavedEdit, keyFor, readKeyFor, updateItem } from "./mutations"
+import { keyAllowsWrites, organizationOf } from "./organizations"
 import {
   type PasswordHistoryEntry,
   type RestoreTarget,
@@ -21,6 +22,18 @@ import { validateDraft } from "./validate"
  */
 export function canRestore(item: VaultItem): boolean {
   return item.canEdit && item.viewPassword && !item.broken && item.deletedDate === null
+}
+
+/**
+ * Whether restore and Undo are offered for the item: `canRestore`, and for an organization's item a key that writes
+ * may use. A changed or unreadable organization key blocks every write to the organization (`org-guard.ts`); the
+ * guard refuses the write itself either way, this only keeps the buttons from promising it.
+ */
+export function canRestoreHere(item: VaultItem, vault: Pick<Vault, "organizations">): boolean {
+  if (!canRestore(item)) return false
+  if (!item.organizationId) return true
+  const organization = organizationOf(vault, item.organizationId)
+  return organization !== undefined && keyAllowsWrites(organization)
 }
 
 export interface ItemHistory {
@@ -44,7 +57,8 @@ export interface ItemHistory {
 export async function loadItemHistory(item: VaultItem, vault: Vault): Promise<ItemHistory> {
   // The item as the server has it now: the list of attachments in the vault may be older than the last edit.
   const cipher = await authedFetch<Cipher>(`/api/ciphers/${encodeURIComponent(item.id)}`)
-  const key = await keyFor(cipher, vault)
+  // Reading only: a changed organization key blocks restoring, not looking.
+  const key = await readKeyFor(cipher, vault)
   const [loaded, current, passwordHistory] = await Promise.all([
     loadHistory(cipher, key),
     decryptDraft(cipher, key),

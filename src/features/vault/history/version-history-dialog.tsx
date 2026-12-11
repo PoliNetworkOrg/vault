@@ -13,7 +13,7 @@ import { formatDateTime } from "@/lib/format"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { type DiffRow, type HistoryVersion, MAX_VERSIONS, MIN_VERSIONS, diffSnapshots } from "@/lib/vault/history"
 import { ConflictError, storeCipher } from "@/lib/vault/mutations"
-import { canRestore, loadItemHistory, restoreVersion } from "@/lib/vault/restore"
+import { canRestoreHere, loadItemHistory, restoreVersion } from "@/lib/vault/restore"
 import { RestoreError } from "@/lib/vault/snapshot"
 
 import { MASK, SecretText } from "../field-row"
@@ -158,7 +158,7 @@ export function VersionHistoryDialog({ item, vault, onClose }: { item: VaultItem
   const versions = data?.versions ?? []
   const selected = versions.find((version) => version.id === selectedId) ?? versions[0]
   const rows = data && selected ? diffSnapshots(selected.snapshot, data.current, { folders: vault.folders }) : []
-  const restorable = canRestore(item) && fresh?.revisionDate === item.revisionDate
+  const restorable = canRestoreHere(item, vault) && fresh?.revisionDate === item.revisionDate
 
   async function restore(version: HistoryVersion, row: DiffRow | null) {
     setPending(row?.path ?? "all")

@@ -1,5 +1,5 @@
 import { Link, getRouteApi } from "@tanstack/react-router"
-import { ChevronDown, Inbox, Lock, Plus, Search, SearchX, Star, Trash2 } from "lucide-react"
+import { ChevronDown, FolderTree, Inbox, Lock, Plus, Search, SearchX, Star, Trash2 } from "lucide-react"
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -13,9 +13,10 @@ import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { type CreatableType, creatableTypes } from "@/lib/vault/draft"
 import { type VaultFilter, itemSubtitle, typeLabels } from "@/lib/vault/filter"
 import { activeIndex, listKeyTarget } from "@/lib/vault/list-navigation"
+import { itemLocation } from "@/lib/vault/organizations"
 
 import { ItemIcon } from "./item-icon"
-import { filterGroups, filterOption, typeIcons } from "./nav"
+import { filterGroups, filterOption, flattenOptions, topPlaces, typeIcons } from "./nav"
 import { useVaultShell } from "./shell-context"
 import { filterSearch } from "./sidebar"
 
@@ -37,12 +38,53 @@ interface ItemListProps {
   onCreate: (type: CreatableType) => void
   /** List and item side by side (from 760px): moving through the list shows each item. */
   sideBySide: boolean
+  /** While searching a narrowed list: what it is narrowed to, and how to search everything instead. */
+  searchScope: SearchScope | null
+  /** New items can be created somewhere (a policy may forbid personal items, with no collection to add to). */
+  canCreate: boolean
   syncAlert?: ReactNode
   listRef: RefObject<HTMLUListElement | null>
   className?: string
 }
 
 const route = getRouteApi("/vault")
+
+export interface SearchScope {
+  /** The filter's name ("Social", "PoliNetwork"). */
+  label: string
+  /** The search covers every item, not only the filter's. */
+  widened: boolean
+  /** How many items match the search anywhere in the vault (the trash aside). */
+  everywhere: number
+  onWiden: (widened: boolean) => void
+}
+
+/** Under the search: where it looks, and a one-tap switch between the filter and the whole vault. */
+function ScopeLine({ scope, shown }: { scope: SearchScope; shown: number }) {
+  const button =
+    "rounded-pn-2 font-medium text-accent underline-offset-2 hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+  return (
+    <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-fg-muted" aria-live="polite">
+      {scope.widened ? (
+        <>
+          <span>Searching all items.</span>
+          <button type="button" className={button} onClick={() => scope.onWiden(false)}>
+            Only {scope.label}
+          </button>
+        </>
+      ) : (
+        <>
+          <span className="min-w-0 truncate">Searching {scope.label}.</span>
+          {scope.everywhere > shown && (
+            <button type="button" className={button} onClick={() => scope.onWiden(true)}>
+              Search all items ({scope.everywhere})
+            </button>
+          )}
+        </>
+      )}
+    </p>
+  )
+}
 
 export const optionId = (id: string) => `item-option-${id}`
 
@@ -91,8 +133,8 @@ function FilterMenu({ vault, filter, label }: { vault: Vault; filter: VaultFilte
       aria-label={`${label}, choose what to show`}
       sections={filterGroups(vault, filter).map((group) => ({
         title: group.title,
-        items: group.options.map((option) => ({
-          label: option.label,
+        items: flattenOptions(group.options).map((option) => ({
+          label: option.title ?? option.label,
           icon: <option.icon aria-hidden />,
           hint: option.count > 0 ? String(option.count) : undefined,
           checked: option.value === filter,
@@ -109,14 +151,14 @@ function FilterMenu({ vault, filter, label }: { vault: Vault; filter: VaultFilte
   )
 }
 
-/** Phone: All, Favorites and the types as pills; More opens the drawer with folders, collections and Trash. */
+/**
+ * Phone: the vaults (organizations, My vault), All, Favorites and the types as pills; More opens the drawer with
+ * collections, folders and Trash.
+ */
 function FilterPills({ vault, filter }: { vault: Vault; filter: VaultFilter }) {
   const shell = useVaultShell()
-  const groups = filterGroups(vault, filter)
-  const pillOptions = groups
-    .filter((group) => !group.title || group.title === "Types")
-    .flatMap((group) => group.options)
-    .filter((option) => option.value !== "trash")
+  const types = filterGroups(vault, filter).find((group) => group.title === "Types")?.options ?? []
+  const pillOptions = [...topPlaces(vault, filter), ...types]
   const inMore = !pillOptions.some((option) => option.value === filter)
   const current = filterOption(vault, filter)
   const rowRef = useRef<HTMLDivElement>(null)
@@ -160,12 +202,25 @@ function FilterPills({ vault, filter }: { vault: Vault; filter: VaultFilter }) {
           onClick={shell.openNav}
           className={cn(pill, pillState(inMore))}
         >
-          {inMore && current ? current.label : "More"}
+          {inMore && current ? (current.title ?? current.label) : "More"}
           <ChevronDown aria-hidden className="size-3.5" />
         </button>
       </div>
     </nav>
   )
+}
+
+/**
+ * Where an organization's item lives, for its row: the collection (or "+n" more), else the organization. Left out
+ * when the list is one collection already, where it would say the same thing on every row.
+ */
+function rowLocation(item: VaultItem, vault: Vault, filter: VaultFilter): string | null {
+  const location = itemLocation(item, vault)
+  if (!location) return null
+  const [first, ...rest] = location.collections
+  if (filter.startsWith("collection:") && location.collections.length <= 1) return null
+  if (!first) return location.organization
+  return rest.length > 0 ? `${first} +${rest.length}` : first
 }
 
 /** In the trash, a row says how long the item has been there instead of its username. */
@@ -174,7 +229,7 @@ function deletedSubtitle(deletedDate: string): string {
   return `Deleted ${age === "today" || age === "yesterday" ? age : `${age} ago`}`
 }
 
-function ItemRow({ item, selected }: { item: VaultItem; selected: boolean }) {
+function ItemRow({ item, selected, location }: { item: VaultItem; selected: boolean; location: string | null }) {
   const subtitle = item.broken
     ? "Couldn't decrypt"
     : item.deletedDate
@@ -193,9 +248,23 @@ function ItemRow({ item, selected }: { item: VaultItem; selected: boolean }) {
         <span title={item.name} className={cn("truncate text-sm font-medium", item.broken && "text-danger")}>
           {item.name}
         </span>
-        {subtitle && (
-          <span title={subtitle} className="truncate text-[13px] text-fg-muted">
-            {subtitle}
+        {(subtitle || location) && (
+          <span className="flex min-w-0 items-center gap-2 text-[13px] text-fg-muted">
+            {subtitle && (
+              <span title={subtitle} className="min-w-0 truncate">
+                {subtitle}
+              </span>
+            )}
+            {location && (
+              <span
+                title={location}
+                className="ml-auto flex max-w-[55%] min-w-0 shrink-0 items-center gap-1 text-[12px] first:ml-0"
+              >
+                <FolderTree aria-hidden className="size-3 shrink-0" />
+                <span className="sr-only">, in </span>
+                <span className="truncate">{location}</span>
+              </span>
+            )}
           </span>
         )}
       </span>
@@ -219,16 +288,23 @@ function ItemRow({ item, selected }: { item: VaultItem; selected: boolean }) {
   )
 }
 
-function emptyState(filter: VaultFilter, query: string, label: string, onClear: () => void) {
+function emptyState(filter: VaultFilter, query: string, label: string, onClear: () => void, scope: SearchScope | null) {
   if (query) {
+    const widen = scope && !scope.widened && scope.everywhere > 0
     return (
       <EmptyState
         icon={SearchX}
-        title={`No items match “${query}”`}
+        title={widen ? `No items in ${label} match “${query}”` : `No items match “${query}”`}
         action={
-          <Button variant="ghost" size="sm" onClick={onClear}>
-            Clear search
-          </Button>
+          widen ? (
+            <Button variant="ghost" size="sm" onClick={() => scope.onWiden(true)}>
+              Search all items ({scope.everywhere})
+            </Button>
+          ) : (
+            <Button variant="ghost" size="sm" onClick={onClear}>
+              Clear search
+            </Button>
+          )
         }
       >
         Search looks at names, usernames, websites, card brands and identity names.
@@ -260,9 +336,11 @@ function emptyState(filter: VaultFilter, query: string, label: string, onClear: 
     <EmptyState icon={Inbox} title={`Nothing in ${label}`}>
       {filter.startsWith("folder:")
         ? "Move an item into this folder from its edit form."
-        : filter.startsWith("collection:")
-          ? "Items shared with this collection appear here after a sync."
-          : "Items of this type appear here when you add one."}
+        : filter.startsWith("collection:") || filter.startsWith("org:")
+          ? "Items you add here, or that others share with you, appear after a sync."
+          : filter === "my-vault"
+            ? "Items only you can see. Add one, or keep everything in your organization."
+            : "Items of this type appear here when you add one."}
     </EmptyState>
   )
 }
@@ -284,6 +362,8 @@ export function ItemList({
   onOpen,
   onCreate,
   sideBySide,
+  searchScope,
+  canCreate,
   syncAlert,
   listRef,
   className,
@@ -297,7 +377,7 @@ export function ItemList({
   const active = activeIndex(ids, selectedId, cursorId)
   const activeId = active >= 0 ? ids[active] : undefined
   const option = filterOption(vault, filter)
-  const label = option?.label ?? "All items"
+  const label = option?.title ?? option?.label ?? "All items"
 
   // `/` focuses the search from anywhere outside a text field, unless single-key shortcuts are off.
   useEffect(() => {
@@ -338,7 +418,7 @@ export function ItemList({
             </h1>
             <p className="text-[13px] text-fg-muted tabular-nums">{formatCount(items.length, total)}</p>
           </div>
-          {filter !== "trash" && <NewItemButton onCreate={onCreate} />}
+          {filter !== "trash" && canCreate && <NewItemButton onCreate={onCreate} />}
         </div>
         <div className="relative">
           <Search
@@ -351,7 +431,7 @@ export function ItemList({
             aria-label="Search items"
             aria-keyshortcuts={singleKey ? "/" : undefined}
             value={query}
-            placeholder="Search items"
+            placeholder={filter === "all" ? "Search items" : `Search ${label}`}
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => {
@@ -372,16 +452,23 @@ export function ItemList({
           />
           {singleKey && <Kbd className="absolute top-1/2 right-3 -translate-y-1/2">/</Kbd>}
         </div>
+        {query && searchScope && <ScopeLine scope={searchScope} shown={items.length} />}
         <FilterPills vault={vault} filter={filter} />
         {syncAlert}
       </div>
 
       {items.length === 0 ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {emptyState(filter, query, label, () => {
-            onQueryChange("")
-            searchRef.current?.focus()
-          })}
+          {emptyState(
+            filter,
+            query,
+            label,
+            () => {
+              onQueryChange("")
+              searchRef.current?.focus()
+            },
+            searchScope
+          )}
         </div>
       ) : (
         <ul
@@ -408,7 +495,7 @@ export function ItemList({
           className={cn(
             "pn-listbox min-h-0 flex-1 overflow-y-auto p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] outline-none",
             // Phone: the last row scrolls clear of the floating New item button.
-            filter !== "trash" && "max-shell:pb-[calc(5.5rem+env(safe-area-inset-bottom))]"
+            filter !== "trash" && canCreate && "max-shell:pb-[calc(5.5rem+env(safe-area-inset-bottom))]"
           )}
         >
           {items.map((item) => (
@@ -424,12 +511,12 @@ export function ItemList({
               }}
               className="[contain-intrinsic-size:auto_56px] [content-visibility:auto]"
             >
-              <ItemRow item={item} selected={item.id === selectedId} />
+              <ItemRow item={item} selected={item.id === selectedId} location={rowLocation(item, vault, filter)} />
             </li>
           ))}
         </ul>
       )}
-      {filter !== "trash" && <NewItemFab onCreate={onCreate} />}
+      {filter !== "trash" && canCreate && <NewItemFab onCreate={onCreate} />}
     </section>
   )
 }

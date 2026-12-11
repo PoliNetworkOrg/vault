@@ -120,6 +120,7 @@ const vault = () => ({
   folders: [],
   organizations: [],
   collections: [],
+  policies: [],
 })
 
 /** Edits the password as the item form would, from the item as the server has it now. */
@@ -234,7 +235,7 @@ describe("an edit with version history", () => {
     expect((await versions()).length).toBe(1)
     const names = await Promise.all(
       historyFiles().map(async (file) =>
-        (await import("@/lib/crypto/enc-string")).decryptString(file.fileName, userKey)
+        (await import("@/lib/crypto/enc-string")).decryptString(file.fileName!, userKey)
       )
     )
     expect(names).toEqual([HISTORY_FILE_NAME, "invoice.pdf"])

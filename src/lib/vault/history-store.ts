@@ -134,7 +134,7 @@ export async function deleteAttachment(cipherId: string, attachmentId: string): 
 export async function historyAttachments(cipher: Cipher, key: SymmetricKey): Promise<CipherAttachment[]> {
   const found: CipherAttachment[] = []
   for (const attachment of cipher.attachments ?? []) {
-    if (typeof attachment.id !== "string" || !SAFE_ID.test(attachment.id)) continue
+    if (typeof attachment.id !== "string" || !SAFE_ID.test(attachment.id) || !attachment.fileName) continue
     try {
       if ((await decryptString(attachment.fileName, key)) === HISTORY_FILE_NAME) found.push(attachment)
     } catch (error) {

@@ -1,4 +1,14 @@
-import { ChevronLeft, Pencil } from "lucide-react"
+import {
+  Building2,
+  ChevronLeft,
+  Eye,
+  EyeOff,
+  FolderTree,
+  type LucideIcon,
+  Pencil,
+  Settings2,
+  UserRound,
+} from "lucide-react"
 import { type ReactNode, useId, useState } from "react"
 
 import { Button } from "@/components/ui/button"
@@ -7,6 +17,7 @@ import { CipherType, FieldType } from "@/lib/api/types"
 import { formatDateTime, groupCardNumber, trashAge } from "@/lib/format"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { typeLabels } from "@/lib/vault/filter"
+import { itemAccess, itemLocation, organizationOf, personalOwnershipRestricted } from "@/lib/vault/organizations"
 import { safeHref } from "@/lib/vault/validate"
 
 import { CustomFieldRow, FieldGroup, FieldRow, HiddenFieldRow } from "./field-row"
@@ -151,18 +162,61 @@ function CustomFields({ item }: { item: VaultItem }) {
   )
 }
 
-/** "Login · Università", or "Login · PoliNetwork › Admins" for an organization's item. */
+/** "Login · Università", or "Login · PoliNetwork" for an organization's item (its collections are listed below). */
 export function itemMeta(item: VaultItem, vault: Vault): string {
   const type = typeLabels[item.type].singular
-  if (item.organizationId) {
-    const organization = vault.organizations.find((candidate) => candidate.id === item.organizationId)
-    const collections = vault.collections
-      .filter((collection) => item.collectionIds.includes(collection.id))
-      .map((collection) => collection.name)
-    return [type, [organization?.name, collections.join(", ")].filter(Boolean).join(" › ")].filter(Boolean).join(" · ")
-  }
   const folder = vault.folders.find((candidate) => candidate.id === item.folderId)?.name
-  return folder ? `${type} · ${folder}` : type
+  const organization = organizationOf(vault, item.organizationId)?.name
+  return [type, organization, folder].filter(Boolean).join(" · ")
+}
+
+function Chip({ icon: Icon, children, label }: { icon: LucideIcon; children: ReactNode; label?: string }) {
+  return (
+    <li
+      title={label}
+      className="inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] text-fg-muted"
+    >
+      <Icon aria-hidden className="size-3.5 shrink-0" />
+      <span className="truncate">{children}</span>
+    </li>
+  )
+}
+
+/**
+ * Where an organization's item lives (its organization and collections) and what this account may do with it:
+ * read only or edit, password hidden, manage. Personal items say nothing here, unless the account also sees an
+ * organization's items, where "My vault" tells them apart.
+ */
+function LocationAndAccess({ item, vault }: { item: VaultItem; vault: Vault }) {
+  const location = itemLocation(item, vault)
+  if (!location) {
+    if (vault.organizations.length === 0 || item.broken) return null
+    return (
+      <ul aria-label="Location" className="flex flex-wrap gap-1.5">
+        <Chip icon={UserRound}>My vault</Chip>
+      </ul>
+    )
+  }
+  const access = itemAccess(item, vault)
+  return (
+    <div className="flex flex-col gap-2">
+      <ul aria-label="Location" className="flex flex-wrap gap-1.5">
+        <Chip icon={Building2}>{location.organization}</Chip>
+        {location.collections.map((name) => (
+          <Chip key={name} icon={FolderTree} label={name}>
+            {name}
+          </Chip>
+        ))}
+      </ul>
+      {!item.broken && (
+        <ul aria-label="Your access" className="flex flex-wrap gap-1.5">
+          {access.readOnly ? <Chip icon={Eye}>Read only</Chip> : <Chip icon={Pencil}>Can edit</Chip>}
+          {access.passwordHidden && <Chip icon={EyeOff}>Password hidden</Chip>}
+          {access.manage && <Chip icon={Settings2}>Can manage</Chip>}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 function Metadata({ item }: { item: VaultItem }) {
@@ -211,6 +265,8 @@ interface ItemDetailProps {
   focusGate: boolean
   /** Esc inside the item: back to the list. */
   onEscape: () => void
+  /** The organization being looked at, the default target of "Move to an organization". */
+  preferredOrganizationId?: string | null
 }
 
 /**
@@ -227,12 +283,21 @@ export function ItemDetail({
   stacked,
   focusGate,
   onEscape,
+  preferredOrganizationId,
 }: ItemDetailProps) {
   const titleId = useId()
   const [unlocked, setUnlocked] = useState(!item.reprompt)
   const Heading = stacked ? "h1" : "h2"
   const actions = (layout: "hero" | "bar") => (
-    <ItemActions item={item} vault={vault} unlocked={unlocked} onEdit={onEdit} onDeleted={onDeleted} layout={layout} />
+    <ItemActions
+      item={item}
+      vault={vault}
+      unlocked={unlocked}
+      onEdit={onEdit}
+      onDeleted={onDeleted}
+      layout={layout}
+      preferredOrganizationId={preferredOrganizationId}
+    />
   )
 
   const secureNote = item.type === CipherType.SecureNote
@@ -301,9 +366,17 @@ export function ItemDetail({
           <div className="hidden shrink-0 shell:flex">{actions("hero")}</div>
         </header>
 
+        <LocationAndAccess item={item} vault={vault} />
+
         {item.deletedDate && <InlineAlert tone="warning">{trashBanner(item.deletedDate)}</InlineAlert>}
         {!item.canEdit && !item.broken && !item.deletedDate && (
           <InlineAlert tone="info">Read only: your organization lets you see this item but not change it.</InlineAlert>
+        )}
+        {item.organizationId === null && !item.broken && !item.deletedDate && personalOwnershipRestricted(vault) && (
+          <InlineAlert tone="info">
+            Your organization doesn't allow items in personal vaults, so this item can't be changed here. Move it to an
+            organization from the ⋯ menu to keep editing it.
+          </InlineAlert>
         )}
 
         {item.broken ? (
@@ -327,7 +400,7 @@ export function ItemDetail({
           />
         )}
 
-        {canEditItem(item) && (
+        {canEditItem(item, vault) && (
           <Button onClick={onEdit} className="w-full shell:hidden">
             <Pencil /> Edit item
           </Button>

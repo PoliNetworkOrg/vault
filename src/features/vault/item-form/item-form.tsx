@@ -11,9 +11,11 @@ import { Spinner } from "@/components/ui/spinner"
 import { Switch } from "@/components/ui/switch"
 import { TextField } from "@/components/ui/text-field"
 import { TextAreaField } from "@/components/ui/textarea-field"
+import { CollectionPicker } from "@/features/vault/collection-picker"
 import { announceEdit } from "@/features/vault/history/undo"
 import { ItemIcon } from "@/features/vault/item-icon"
 import { typeIcons } from "@/features/vault/nav"
+import { useGuardedWrite } from "@/features/vault/org-key"
 import { modKey } from "@/features/vault/sidebar"
 import { CipherType, type IdentityField } from "@/lib/api/types"
 import { cn } from "@/lib/cn"
@@ -22,6 +24,14 @@ import { toast } from "@/lib/toast"
 import type { Vault } from "@/lib/vault/decrypt"
 import type { ItemDraft } from "@/lib/vault/draft"
 import { typeLabels } from "@/lib/vault/filter"
+import {
+  itemCollections,
+  keyAllowsWrites,
+  organizationOf,
+  personalOwnershipRestricted,
+  targetOrganizations,
+  writableCollections,
+} from "@/lib/vault/organizations"
 import { identityLabels } from "@/lib/vault/validate"
 
 import { CustomFieldList, LockedField, PasswordInput, SecretField, Section, UriList, privateInput } from "./form-fields"
@@ -64,7 +74,8 @@ interface ItemFormProps {
  */
 export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
   const queryClient = useQueryClient()
-  const form = useItemForm(target, vault)
+  const guarded = useGuardedWrite(vault)
+  const form = useItemForm(target, vault, guarded.run)
   const blocker = useUnsavedChanges(form.dirty && form.save.status !== "saving")
   const formRef = useRef<HTMLFormElement>(null)
   const { draft, errors } = form
@@ -116,9 +127,8 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
   }, [])
 
   const title = item ? "Edit item" : `New ${typeName.toLowerCase()}`
-  const organization = item?.organizationId
-    ? vault.organizations.find((candidate) => candidate.id === item.organizationId)
-    : undefined
+  const organization = organizationOf(vault, item?.organizationId)
+  const itemCollectionNames = item ? itemCollections(item, vault).map((collection) => collection.name) : []
   const saving = form.save.status === "saving"
   const TypeIcon = typeIcons[type]
 
@@ -136,9 +146,12 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
         <span className="min-w-0 truncate text-[15px] font-semibold">{title}</span>
       </div>
 
-      {form.loadError ? (
+      {form.loadError || (!item && !form.owner) ? (
         <div className="max-w-[720px] p-4 shell:p-6 wide:p-8">
-          <InlineAlert>{form.loadError}</InlineAlert>
+          <InlineAlert>
+            {form.loadError ??
+              "You can't add items: your organization doesn't allow personal items, and there's no collection you can add to."}
+          </InlineAlert>
         </div>
       ) : !draft ? (
         <p role="status" className="flex items-center gap-2 p-4 text-fg-muted shell:p-6 wide:p-8">
@@ -202,7 +215,13 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
                       <p className="flex h-10 items-center truncate text-fg-muted">{organization.name}</p>
                     </div>
                   )}
+                  {!item && <OwnerSelect form={form} vault={vault} />}
                 </div>
+                {organization && itemCollectionNames.length > 0 && (
+                  <p className="text-[13px] text-fg-muted">
+                    In {itemCollectionNames.join(", ")}. Change collections from the item's ⋯ menu.
+                  </p>
+                )}
               </div>
               <IconButton
                 label={draft.favorite ? "Favorite" : "Add to favorites"}
@@ -215,6 +234,21 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
             </div>
 
             <FormNotices form={form} />
+
+            {!item && form.owner?.organizationId && (
+              <div className="rounded-pn-5 border bg-surface p-4">
+                <CollectionPicker
+                  vault={vault}
+                  organizationId={form.owner.organizationId}
+                  value={form.owner.collectionIds}
+                  onChange={(collectionIds) =>
+                    form.owner?.organizationId &&
+                    form.setOwner({ organizationId: form.owner.organizationId, collectionIds })
+                  }
+                  error={errors["owner.collections"]}
+                />
+              </div>
+            )}
 
             {draft.type === CipherType.Login && (
               <LoginSection form={form} draft={draft} viewPassword={item?.viewPassword ?? true} />
@@ -278,6 +312,7 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
         </form>
       )}
 
+      {guarded.dialog}
       <ConfirmDialog
         open={blocker.status === "blocked"}
         onCancel={() => blocker.reset?.()}
@@ -288,6 +323,39 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
         confirmLabel="Discard"
       />
     </div>
+  )
+}
+
+/**
+ * Where a new item goes: My vault or one of the organizations taking new items, starting from the scope being looked
+ * at. My vault isn't offered when a policy forbids personal items; an organization whose key changed is listed but
+ * can't be chosen.
+ */
+function OwnerSelect({ form, vault }: { form: ItemFormState; vault: Vault }) {
+  const restricted = personalOwnershipRestricted(vault)
+  const targets = targetOrganizations(vault)
+  if (!form.owner || (targets.length === 0 && !restricted)) return null
+  return (
+    <SelectField
+      label="Owner"
+      value={form.owner.organizationId ?? ""}
+      hint={restricted ? "Your organization's policy keeps every item in the organization." : undefined}
+      onChange={(event) => {
+        const organizationId = event.target.value || null
+        const writable = organizationId ? writableCollections(vault, organizationId) : []
+        form.setOwner({
+          organizationId,
+          collectionIds: writable.length === 1 && writable[0] ? [writable[0].id] : [],
+        })
+      }}
+    >
+      {targets.map((organization) => (
+        <option key={organization.id} value={organization.id} disabled={!keyAllowsWrites(organization)}>
+          {keyAllowsWrites(organization) ? organization.name : `${organization.name} (key changed, blocked)`}
+        </option>
+      ))}
+      {!restricted && <option value="">My vault</option>}
+    </SelectField>
   )
 }
 

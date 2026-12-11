@@ -7,6 +7,7 @@ import { authedFetch, getEmail, getKeys } from "@/lib/session"
 import { type Vault, type VaultItem, cipherKey, collator, decryptCipher, ownerKey } from "./decrypt"
 import type { ItemDraft } from "./draft"
 import type { PendingHistory } from "./history-store"
+import { orgWriteKey } from "./org-guard"
 import { buildCipherRequest } from "./payload"
 import { vaultQuery } from "./query"
 import { type ItemSnapshot, sameSnapshot, snapshotFromDraft } from "./snapshot"
@@ -28,8 +29,21 @@ const jsonBody = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
-/** The key that encrypts an existing item's values, resolved from its encrypted form at the moment of writing. */
+/**
+ * The key that encrypts an existing item's values, resolved from its encrypted form at the moment of writing. An
+ * organization's key only through the guardrail (`org-guard.ts`), so a changed or unconfirmed key writes nothing:
+ * neither the edit nor its version history file, nor a restore or an Undo, which are edits too.
+ */
 export async function keyFor(cipher: Cipher, vault: Vault) {
+  const owner = cipher.organizationId ? await orgWriteKey(vault, cipher.organizationId) : getKeys().userKey
+  return cipherKey(cipher, owner)
+}
+
+/**
+ * The key that decrypts an existing item, for reading only (its history, for one). Never encrypt with it: an
+ * organization's key here has not been through the guardrail.
+ */
+export async function readKeyFor(cipher: Cipher, vault: Vault) {
   return cipherKey(cipher, await ownerKey(cipher, vault, getKeys()))
 }
 

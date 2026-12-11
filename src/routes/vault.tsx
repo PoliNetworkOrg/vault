@@ -19,6 +19,8 @@ export interface VaultSearch {
 export const Route = createFileRoute("/vault")({
   validateSearch: (search: Record<string, unknown>): VaultSearch => ({
     ...parseResume(search, parseFilter),
+    // Kept as given, "all" included: no filter at all means "open where this device last was" (`nav-memory.ts`).
+    filter: search.filter === undefined ? undefined : parseFilter(search.filter),
     edit: search.edit === true ? true : undefined,
     create: isCreatableType(search.create) ? search.create : undefined,
   }),

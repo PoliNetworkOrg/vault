@@ -32,7 +32,7 @@ import { itemSubtitle, matchesQuery } from "@/lib/vault/filter"
 import { safeHref } from "@/lib/vault/validate"
 
 import { ItemIcon } from "./item-icon"
-import { filterGroups } from "./nav"
+import { filterGroups, flattenOptions } from "./nav"
 import { useVaultShell } from "./shell-context"
 import { filterSearch } from "./sidebar"
 import { parseTotpSafely } from "./totp-code"
@@ -171,12 +171,12 @@ export function CommandPalette({
           }))
       : []
     const filters = filterGroups(vault)
-      .flatMap((group) => group.options)
-      .filter((option) => matches(`go to ${option.label}`))
+      .flatMap((group) => flattenOptions(group.options))
+      .filter((option) => matches(`go to ${option.title ?? option.label}`))
       .map<Entry>((option) => ({
         id: `filter-${option.value}`,
         section: "Filters",
-        label: `Go to ${option.label}`,
+        label: `Go to ${option.title ?? option.label}`,
         hint: option.count ? String(option.count) : undefined,
         icon: <option.icon aria-hidden />,
         run: () => {

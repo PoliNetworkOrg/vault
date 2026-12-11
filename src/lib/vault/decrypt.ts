@@ -3,6 +3,8 @@ import { decryptBytes, decryptOptional, decryptString } from "@/lib/crypto/enc-s
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import type { UnlockedKeys } from "@/lib/session"
 
+import { type OrgKeyEvidence, type OrgKeyTrust, type PinStore, assessOrgKey, orgKeyPin, pinStore } from "./org-trust"
+
 export interface VaultField {
   name: string
   value: string
@@ -50,6 +52,33 @@ export interface VaultItem {
   encrypted: Cipher
 }
 
+export interface VaultOrganization {
+  id: string
+  name: string
+  /** The account's role in it (`OrganizationRole`), or null when the server didn't say. */
+  role: number | null
+  /** What the organization's existing data says about its key (`org-trust.ts`). */
+  evidence: OrgKeyEvidence
+  /** Whether this device may encrypt for the organization: see `org-trust.ts`. */
+  trust: OrgKeyTrust
+}
+
+export interface VaultCollection {
+  id: string
+  organizationId: string
+  name: string
+  /** This member can't add, change or remove the collection's items. */
+  readOnly: boolean
+  hidePasswords: boolean
+  manage: boolean
+}
+
+export interface VaultPolicy {
+  organizationId: string
+  type: number
+  enabled: boolean
+}
+
 export interface Vault {
   /** The account's user id, which Vaultwarden requires as `encryptedFor` on every item written. */
   userId: string
@@ -57,8 +86,9 @@ export interface Vault {
   organizationKeys: Record<string, string>
   items: VaultItem[]
   folders: { id: string; name: string }[]
-  organizations: { id: string; name: string }[]
-  collections: { id: string; organizationId: string; name: string }[]
+  organizations: VaultOrganization[]
+  collections: VaultCollection[]
+  policies: VaultPolicy[]
 }
 
 export const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
@@ -179,19 +209,24 @@ function baseItem(cipher: Cipher): VaultItem {
   }
 }
 
-/** Decrypts a sync response. One item that fails to decrypt is marked `broken` instead of failing the whole vault. */
-export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys): Promise<Vault> {
+/**
+ * Decrypts a sync response. One item that fails to decrypt is marked `broken` instead of failing the whole vault.
+ * Each organization key is checked against its pin and the organization's data (`org-trust.ts`); a first sighting
+ * that passes the shape checks is pinned in `store`.
+ */
+export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys, store: PinStore = pinStore): Promise<Vault> {
   const orgKeys = new Map<string, SymmetricKey>()
-  const organizations: Vault["organizations"] = []
+  const orgPins = new Map<string, string>()
   const organizationKeys: Vault["organizationKeys"] = {}
 
   await Promise.all(
     sync.profile.organizations.map(async (organization) => {
-      organizations.push({ id: organization.id, name: organization.name })
       organizationKeys[organization.id] = organization.key
-      if (!keys.privateKey) return
+      if (!keys.privateKey || !organization.key) return
       try {
-        orgKeys.set(organization.id, await importAuthenticatedKey(await keys.privateKey.decrypt(organization.key)))
+        const raw = await keys.privateKey.decrypt(organization.key)
+        orgKeys.set(organization.id, await importAuthenticatedKey(raw))
+        if (keys.pinKey) orgPins.set(organization.id, await orgKeyPin(keys.pinKey, organization.id, raw))
       } catch (error) {
         console.error(error)
       }
@@ -223,19 +258,55 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys): Prom
     Promise.all(
       sync.collections.map(async (collection) => {
         const key = orgKeys.get(collection.organizationId)
+        let name: string | null = null
+        if (key) {
+          name = await decryptString(collection.name, key).catch((error: unknown) => {
+            console.error(error)
+            return null
+          })
+        }
         return {
-          id: collection.id,
-          organizationId: collection.organizationId,
-          name: key
-            ? await decryptString(collection.name, key).catch((error: unknown) => {
-                console.error(error)
-                return "Collection that could not be decrypted"
-              })
-            : "Collection that could not be decrypted",
+          collection: {
+            id: collection.id,
+            organizationId: collection.organizationId,
+            name: name ?? "Collection that could not be decrypted",
+            readOnly: collection.readOnly ?? false,
+            hidePasswords: collection.hidePasswords ?? false,
+            manage: collection.manage ?? false,
+          },
+          verified: name !== null,
         }
       })
     ),
   ])
+
+  // The shape checks: every collection name and item of an organization that its key opened (MAC verified), and
+  // every one it couldn't.
+  const evidence = new Map<string, OrgKeyEvidence>()
+  const tally = (organizationId: string, verified: boolean) => {
+    const entry = evidence.get(organizationId) ?? { verified: 0, failed: 0 }
+    if (verified) entry.verified += 1
+    else entry.failed += 1
+    evidence.set(organizationId, entry)
+  }
+  for (const { collection, verified } of collections) tally(collection.organizationId, verified)
+  for (const item of items) if (item.organizationId) tally(item.organizationId, !item.broken)
+
+  const organizations = sync.profile.organizations.map((organization): VaultOrganization => {
+    const orgEvidence = evidence.get(organization.id) ?? { verified: 0, failed: 0 }
+    const pin = orgPins.get(organization.id) ?? null
+    const stored = store.get(sync.profile.id, organization.id)
+    const trust = assessOrgKey(pin, stored, orgEvidence)
+    // Trust on first use: only a key whose shape checks passed is pinned without asking.
+    if (pin !== null && stored === null && trust.status === "trusted") store.set(sync.profile.id, organization.id, pin)
+    return {
+      id: organization.id,
+      name: organization.name,
+      role: typeof organization.type === "number" ? organization.type : null,
+      evidence: orgEvidence,
+      trust,
+    }
+  })
 
   const byName = <T extends { name: string }>(a: T, b: T) => collator.compare(a.name, b.name)
   return {
@@ -244,7 +315,12 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys): Prom
     items: items.sort(byName),
     folders: folders.sort(byName),
     organizations: organizations.sort(byName),
-    collections: collections.sort(byName),
+    collections: collections.map((entry) => entry.collection).sort(byName),
+    policies: (sync.policies ?? []).map((policy) => ({
+      organizationId: policy.organizationId,
+      type: policy.type,
+      enabled: policy.enabled,
+    })),
   }
 }
 

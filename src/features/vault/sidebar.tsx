@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router"
-import { Command, Lock, Menu, Search, X } from "lucide-react"
+import { ChevronRight, Command, Lock, Menu, Search, TriangleAlert, X } from "lucide-react"
 import { useEffect, useId, useRef } from "react"
 import { createPortal } from "react-dom"
 
@@ -12,14 +12,18 @@ import type { VaultFilter } from "@/lib/vault/filter"
 
 import { AccountMenu } from "./account-menu"
 import { Brand, Logo } from "./brand"
-import { filterGroups } from "./nav"
+import { type FilterOption, filterGroups, flattenOptions, topPlaces } from "./nav"
+import { setExpanded, useExpandedPlaces } from "./nav-memory"
 import { useVaultShell } from "./shell-context"
 
-/** The search for a filter link: changing the filter closes the open item and any form. */
+/**
+ * The search for a filter link: changing the filter closes the open item and any form. The filter is always
+ * explicit, "all" included: a URL without one opens where the vault last was on this device (`nav-memory.ts`).
+ */
 export function filterSearch(value: VaultFilter) {
   return (prev: Record<string, unknown>) => ({
     ...prev,
-    filter: value === "all" ? undefined : value,
+    filter: value,
     item: undefined,
     edit: undefined,
     create: undefined,
@@ -34,9 +38,114 @@ function ActiveBar() {
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
 export const modKey = isMac ? "⌘" : "Ctrl"
 
+/** Whether a nested place shows its children: the user's choice, else open for organizations and for the branch
+ * holding the current filter. */
+function isExpanded(option: FilterOption, filter: VaultFilter, choices: Readonly<Record<string, boolean>>): boolean {
+  const chosen = choices[option.value]
+  if (chosen !== undefined) return chosen
+  if (option.value.startsWith("org:")) return true
+  return flattenOptions(option.children ?? []).some((child) => child.value === filter)
+}
+
+function NavLink({
+  option,
+  filter,
+  depth,
+  vault,
+  onNavigate,
+  expandable,
+}: {
+  option: FilterOption
+  filter: VaultFilter
+  depth: number
+  vault: Vault
+  onNavigate?: () => void
+  /** The group has nested places: rows without children keep the toggle's space, so icons line up. */
+  expandable: boolean
+}) {
+  const choices = useExpandedPlaces()
+  const active = option.value === filter
+  const children = option.children ?? []
+  const open = children.length > 0 && isExpanded(option, filter, choices)
+  const groupId = useId()
+  const changedKey =
+    option.value.startsWith("org:") &&
+    vault.organizations.find((organization) => `org:${organization.id}` === option.value)?.trust.status === "changed"
+  return (
+    <>
+      <div
+        className={cn(
+          "relative flex h-9 shrink-0 items-center rounded-pn-3 text-[13px] font-medium transition-colors duration-[120ms] pointer-coarse:h-11 pointer-coarse:text-sm",
+          active ? "bg-nav-active text-fg" : "text-fg-muted hover:bg-hover hover:text-fg"
+        )}
+        style={{ paddingLeft: depth * 16 }}
+      >
+        {active && <ActiveBar />}
+        {children.length > 0 ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={groupId}
+            aria-label={`${open ? "Collapse" : "Expand"} ${option.title ?? option.label}`}
+            onClick={() => setExpanded(option.value, !open)}
+            className="grid h-full w-7 shrink-0 place-items-center rounded-pn-3 text-fg-muted hover:text-fg pointer-coarse:w-9"
+          >
+            <ChevronRight
+              aria-hidden
+              className={cn("size-3.5 transition-transform duration-[120ms]", open && "rotate-90")}
+            />
+          </button>
+        ) : (
+          expandable && <span aria-hidden className="w-7 shrink-0 pointer-coarse:w-9" />
+        )}
+        <Link
+          to="/vault"
+          search={filterSearch(option.value)}
+          aria-current={active ? "page" : undefined}
+          title={option.title}
+          onClick={onNavigate}
+          className={cn("flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-pn-3 pr-3", !expandable && "pl-3")}
+        >
+          <option.icon aria-hidden className={cn("size-4 shrink-0", active && "text-accent")} />
+          <span className="min-w-0 flex-1 truncate">{option.label}</span>
+          {changedKey && (
+            <>
+              <TriangleAlert aria-hidden className="size-3.5 shrink-0 text-danger" />
+              <span className="sr-only">, its key changed</span>
+            </>
+          )}
+          {option.count > 0 && (
+            <span className="font-mono text-[12px] font-normal text-fg-muted tabular-nums">
+              <span className="sr-only">, </span>
+              {option.count}
+              <span className="sr-only"> {option.count === 1 ? "item" : "items"}</span>
+            </span>
+          )}
+        </Link>
+      </div>
+      {open && (
+        <div id={groupId} role="group" aria-label={option.title ?? option.label} className="flex flex-col">
+          {children.map((child) => (
+            <NavLink
+              key={child.value}
+              option={child}
+              filter={filter}
+              depth={depth + 1}
+              vault={vault}
+              onNavigate={onNavigate}
+              expandable
+            />
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
 /**
- * Every place to look, grouped as in `filterGroups`, with counts: the desktop sidebar and the phone's drawer. Trash sits
- * at the bottom. `onNavigate` runs after a link is followed (the drawer closes).
+ * Every place to look, grouped as in `filterGroups`, with counts: the desktop sidebar and the phone's drawer. An
+ * organization holds its collections, nested by name and collapsible. Trash sits at the bottom. `onNavigate` runs
+ * after a link is followed (the drawer closes).
  */
 function NavGroups({
   vault,
@@ -56,6 +165,7 @@ function NavGroups({
       {groups.map((group, index) => {
         const isTrash = group.options.length === 1 && group.options[0]?.value === "trash"
         const titleId = `${idPrefix}-group-${index}`
+        const expandable = group.options.some((option) => option.children)
         return (
           <div
             key={group.title ?? index}
@@ -71,33 +181,17 @@ function NavGroups({
                 {group.title}
               </h2>
             )}
-            {group.options.map((option) => {
-              const active = option.value === filter
-              return (
-                <Link
-                  key={option.value}
-                  to="/vault"
-                  search={filterSearch(option.value)}
-                  aria-current={active ? "page" : undefined}
-                  onClick={onNavigate}
-                  className={cn(
-                    "relative flex h-9 shrink-0 items-center gap-2.5 rounded-pn-3 px-3 text-[13px] font-medium transition-colors duration-[120ms] pointer-coarse:h-11 pointer-coarse:text-sm",
-                    active ? "bg-nav-active text-fg" : "text-fg-muted hover:bg-hover hover:text-fg"
-                  )}
-                >
-                  {active && <ActiveBar />}
-                  <option.icon aria-hidden className={cn("size-4 shrink-0", active && "text-accent")} />
-                  <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                  {option.count > 0 && (
-                    <span className="font-mono text-[12px] font-normal text-fg-muted tabular-nums">
-                      <span className="sr-only">, </span>
-                      {option.count}
-                      <span className="sr-only"> {option.count === 1 ? "item" : "items"}</span>
-                    </span>
-                  )}
-                </Link>
-              )
-            })}
+            {group.options.map((option) => (
+              <NavLink
+                key={option.value}
+                option={option}
+                filter={filter}
+                depth={0}
+                vault={vault}
+                onNavigate={onNavigate}
+                expandable={expandable}
+              />
+            ))}
           </div>
         )
       })}
@@ -139,7 +233,7 @@ export function Sidebar({ vault, filter, className }: { vault: Vault; filter: Va
 /** Tablet (760–1099px): a 64px rail. Folders, types and the rest are in the list title's menu. */
 export function Rail({ vault, filter, className }: { vault: Vault; filter: VaultFilter; className?: string }) {
   const shell = useVaultShell()
-  const places = filterGroups(vault, filter)[0]?.options ?? []
+  const places = topPlaces(vault, filter)
   return (
     <nav aria-label="Vault" className={cn("w-16 shrink-0 flex-col items-center gap-1 border-r bg-nav py-3", className)}>
       <Link

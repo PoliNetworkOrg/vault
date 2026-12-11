@@ -1,0 +1,217 @@
+// Moving a personal item into an organization: every value is re-encrypted under the organization key and checked
+// with Node's crypto, an implementation independent of the client's.
+import * as node from "node:crypto"
+
+import { describe, expect, it } from "vite-plus/test"
+
+import { type Cipher, CipherType, FieldType } from "@/lib/api/types"
+import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
+
+import { ShareRefusedError, buildShareRequest } from "./share"
+
+const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
+
+function encrypt(plaintext: string | Buffer, key: Buffer): string {
+  const iv = node.randomBytes(16)
+  const cipher = node.createCipheriv("aes-256-cbc", key.subarray(0, 32), iv)
+  const data = Buffer.concat([cipher.update(plaintext), cipher.final()])
+  const mac = node.createHmac("sha256", key.subarray(32)).update(iv).update(data).digest()
+  return `2.${b64(iv)}|${b64(data)}|${b64(mac)}`
+}
+
+function decrypt(value: unknown, key: Buffer): Buffer {
+  if (typeof value !== "string") throw new Error(`Not an EncString: ${String(value)}`)
+  const match = /^2\.([^|]+)\|([^|]+)\|([^|]+)$/.exec(value)
+  if (!match) throw new Error("Not a type 2 EncString")
+  const [iv, data, mac] = match.slice(1).map((part) => Buffer.from(part!, "base64")) as [Buffer, Buffer, Buffer]
+  const expected = node.createHmac("sha256", key.subarray(32)).update(iv).update(data).digest()
+  if (!node.timingSafeEqual(mac, expected)) throw new Error("MAC mismatch")
+  const decipher = node.createDecipheriv("aes-256-cbc", key.subarray(0, 32), iv)
+  return Buffer.concat([decipher.update(data), decipher.final()])
+}
+
+const isEncString = (value: unknown): value is string =>
+  typeof value === "string" && /^2\.[^|]+\|[^|]+\|[^|]+$/.test(value)
+
+/**
+ * Walks the original item and the request side by side: every EncString must decrypt, under the new key, to what
+ * the original held under the old one, with a fresh IV; everything else must be unchanged.
+ */
+function expectReencrypted(before: unknown, after: unknown, oldKey: Buffer, newKey: Buffer, path = "$"): number {
+  if (isEncString(before)) {
+    expect(isEncString(after), path).toBe(true)
+    expect(after, path).not.toBe(before)
+    expect(decrypt(after, newKey).equals(decrypt(before, oldKey)), path).toBe(true)
+    return 1
+  }
+  if (Array.isArray(before)) {
+    expect(Array.isArray(after), path).toBe(true)
+    const list = after as unknown[]
+    expect(list).toHaveLength(before.length)
+    return before.reduce<number>(
+      (count, entry, index) => count + expectReencrypted(entry, list[index], oldKey, newKey, `${path}[${index}]`),
+      0
+    )
+  }
+  if (before !== null && typeof before === "object") {
+    const record = after as Record<string, unknown>
+    return Object.entries(before).reduce(
+      (count, [key, value]) => count + expectReencrypted(value, record[key], oldKey, newKey, `${path}.${key}`),
+      0
+    )
+  }
+  expect(after, path).toEqual(before)
+  return 0
+}
+
+function personalItem(userKey: Buffer): Cipher {
+  const e = (text: string) => encrypt(text, userKey)
+  return {
+    object: "cipherDetails",
+    id: "item-1",
+    type: CipherType.Login,
+    organizationId: null,
+    folderId: "folder-1",
+    collectionIds: [],
+    key: null,
+    name: e("Webmail"),
+    notes: e("Some notes"),
+    favorite: true,
+    reprompt: 1,
+    edit: true,
+    viewPassword: true,
+    permissions: { delete: true, restore: true },
+    creationDate: "2026-11-01T10:00:00.000Z",
+    revisionDate: "2026-12-01T10:00:00.123456Z",
+    deletedDate: null,
+    archivedDate: null,
+    futureTopLevel: { kept: true, label: "plain text stays" },
+    attachments: [
+      { id: "att-1", fileName: e("scan.pdf"), key: encrypt(node.randomBytes(64), userKey), size: "42", url: "x" },
+    ],
+    login: {
+      username: e("someone"),
+      password: e("hunter2"),
+      totp: e("JBSWY3DPEHPK3PXP"),
+      passwordRevisionDate: "2026-06-01T00:00:00.000Z",
+      autofillOnPageLoad: true,
+      uri: e("https://mail.example.org"),
+      uris: [
+        { uri: e("https://mail.example.org"), match: 3, uriChecksum: e("checksum") },
+        { uri: e("androidapp://org.example.mail"), match: null, uriChecksum: null, futureUriField: 7 },
+      ],
+      fido2Credentials: [
+        {
+          credentialId: e("credential"),
+          keyType: e("public-key"),
+          keyAlgorithm: e("ECDSA"),
+          keyCurve: e("P-256"),
+          keyValue: e("private key material"),
+          rpId: e("example.org"),
+          counter: e("0"),
+          discoverable: e("true"),
+          creationDate: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    },
+    fields: [
+      { name: e("PIN"), value: e("1234"), type: FieldType.Hidden, linkedId: null },
+      { name: e("Linked"), value: null, type: FieldType.Linked, linkedId: 101 },
+    ],
+    passwordHistory: [{ password: e("older"), lastUsedDate: "2026-01-01T00:00:00.000Z" }],
+  }
+}
+
+async function keys() {
+  const userKey = node.randomBytes(64)
+  const orgKey = node.randomBytes(64)
+  return {
+    userKey,
+    orgKey,
+    user: await importSymmetricKey(new Uint8Array(userKey)),
+    org: await importSymmetricKey(new Uint8Array(orgKey)),
+  }
+}
+
+const options = { organizationId: "org-1", collectionIds: ["col-1"], userId: "user-1" }
+
+describe("buildShareRequest", () => {
+  it("re-encrypts every value of an item without its own key, keeping everything else", async () => {
+    const { userKey, orgKey, user, org } = await keys()
+    const cipher = personalItem(userKey)
+    const request = await buildShareRequest({ cipher, userKey: user, orgKey: org, ...options })
+
+    expect(request.collectionIds).toEqual(["col-1"])
+    expect(request.cipher).toMatchObject({
+      organizationId: "org-1",
+      encryptedFor: "user-1",
+      lastKnownRevisionDate: cipher.revisionDate,
+      folderId: "folder-1",
+      favorite: true,
+      reprompt: 1,
+      futureTopLevel: { kept: true, label: "plain text stays" },
+    })
+    // What the server computes and returns is not sent back.
+    for (const field of ["id", "edit", "viewPassword", "permissions", "attachments", "revisionDate", "collectionIds"]) {
+      expect(request.cipher).not.toHaveProperty(field)
+    }
+
+    const { organizationId: _o, encryptedFor: _e, lastKnownRevisionDate: _l, attachments2, ...sent } = request.cipher
+    const { organizationId: _p, attachments: _a, object: _ob, id: _id, edit: _ed, viewPassword: _v, ...kept } = cipher
+    const {
+      permissions: _pe,
+      creationDate: _c,
+      revisionDate: _r,
+      deletedDate: _d,
+      collectionIds: _ci,
+      ...stored
+    } = kept
+    // name, notes; username, password, totp, uri; 2 URIs and a checksum; 8 passkey values; 3 field values; history
+    expect(expectReencrypted(stored, sent, userKey, orgKey)).toBe(21)
+
+    // Attachment keys and names are wrapped again; the files themselves don't change.
+    const rewrapped = (attachments2 as Record<string, { fileName: string; key: string }>)["att-1"]!
+    const attachment = cipher.attachments![0]!
+    expect(decrypt(rewrapped.fileName, orgKey).toString()).toBe("scan.pdf")
+    expect(decrypt(rewrapped.key, orgKey).equals(decrypt(attachment.key, userKey))).toBe(true)
+  })
+
+  it("only wraps the item key again for an item with its own key", async () => {
+    const { userKey, orgKey, user, org } = await keys()
+    const itemKey = node.randomBytes(64)
+    const withKey = { ...personalItem(itemKey), key: encrypt(itemKey, userKey) }
+    const request = await buildShareRequest({ cipher: withKey, userKey: user, orgKey: org, ...options })
+
+    expect(decrypt(request.cipher.key, orgKey).equals(itemKey)).toBe(true)
+    // Every other value keeps its ciphertext: it is encrypted with the item key, which didn't change.
+    expect(request.cipher.name).toBe(withKey.name)
+    expect(request.cipher.login).toEqual(withKey.login)
+    expect(request.cipher.fields).toEqual(withKey.fields)
+    expect(request.cipher.passwordHistory).toEqual(withKey.passwordHistory)
+    expect(request.cipher).not.toHaveProperty("attachments2")
+  })
+
+  it("refuses rather than lose part of the item", async () => {
+    const { userKey, user, org } = await keys()
+    const cipher = personalItem(userKey)
+    const refuse = (changed: Cipher) =>
+      expect(buildShareRequest({ cipher: changed, userKey: user, orgKey: org, ...options })).rejects.toBeInstanceOf(
+        ShareRefusedError
+      )
+
+    // An attachment from before attachment keys would need its file uploaded again.
+    await refuse({ ...cipher, attachments: [{ id: "old", fileName: cipher.name, key: null }] })
+    // A value that doesn't open with the user key.
+    await refuse({ ...cipher, notes: encrypt("someone else's", node.randomBytes(64)) })
+    // An asymmetric value where a symmetric one belongs.
+    await refuse({ ...cipher, notes: `4.${b64(node.randomBytes(256))}` })
+    // An item key that doesn't open.
+    await refuse({ ...cipher, key: encrypt(node.randomBytes(64), node.randomBytes(64)) })
+    // Already an organization's, in the trash, or no collection.
+    await refuse({ ...cipher, organizationId: "org-2" })
+    await refuse({ ...cipher, deletedDate: "2026-12-01T00:00:00Z" })
+    await expect(
+      buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, collectionIds: [] })
+    ).rejects.toBeInstanceOf(ShareRefusedError)
+  })
+})

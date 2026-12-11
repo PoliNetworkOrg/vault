@@ -6,13 +6,23 @@ import { getKeys } from "@/lib/session"
 import { type Vault, type VaultItem, cipherKey, ownerKey } from "@/lib/vault/decrypt"
 import { type CreatableType, type ItemDraft, decryptDraft, draftChanged, emptyDraft } from "@/lib/vault/draft"
 import { ConflictError, type SavedEdit, createItem, storeCipher, updateItem } from "@/lib/vault/mutations"
+import { createOrgItem } from "@/lib/vault/org-writes"
+import type { ItemOwner } from "@/lib/vault/organizations"
 import { vaultQuery } from "@/lib/vault/query"
 import { type DraftErrors, validateDraft } from "@/lib/vault/validate"
 
-/** What the form edits: an existing item, or a new one of a type. */
+import { WriteCancelledError } from "../org-key"
+
+/**
+ * What the form edits: an existing item, or a new one of a type. A new item's owner starts as the scope being looked
+ * at (`defaultOwner`); null when the account can create items nowhere.
+ */
 export type FormTarget =
   | { kind: "edit"; item: VaultItem }
-  | { kind: "create"; type: CreatableType; folderId: string | null }
+  | { kind: "create"; type: CreatableType; folderId: string | null; owner: ItemOwner | null }
+
+/** Runs a write, asking the user first when it meets an unverified organization key (`useGuardedWrite`). */
+export type GuardedRun = <T>(write: () => Promise<T>) => Promise<T>
 
 interface Loaded {
   /** The item as it was when the form opened. Saving builds on this copy, never a newer one from a later sync. */
@@ -31,7 +41,7 @@ export type SaveState =
  * The state and logic of the item form, apart from its markup. The draft is plain React state: it never reaches
  * storage, the URL or the query cache, and it is gone when the form unmounts (locking unmounts the whole vault).
  */
-export function useItemForm(target: FormTarget, vault: Vault) {
+export function useItemForm(target: FormTarget, vault: Vault, run: GuardedRun = (write) => write()) {
   const queryClient = useQueryClient()
   const [loaded, setLoaded] = useState<Loaded | null>(() => {
     if (target.kind === "edit") return null
@@ -42,6 +52,8 @@ export function useItemForm(target: FormTarget, vault: Vault) {
   const [reloads, setReloads] = useState(0)
   const [submitted, setSubmitted] = useState(false)
   const [save, setSave] = useState<SaveState>({ status: "idle" })
+  // Where a new item goes: the user's explicit choice in the form, kept apart from the draft (it isn't item data).
+  const [owner, setOwnerState] = useState<ItemOwner | null>(target.kind === "create" ? target.owner : null)
 
   const editedItem = target.kind === "edit" ? target.item : null
   const editedId = editedItem?.id
@@ -69,10 +81,14 @@ export function useItemForm(target: FormTarget, vault: Vault) {
 
   const draft = loaded?.draft ?? null
   const isEdit = target.kind === "edit"
-  const errors: DraftErrors = useMemo(
-    () => (loaded ? validateDraft(loaded.draft, isEdit ? loaded.original : null) : {}),
-    [loaded, isEdit]
-  )
+  const errors: DraftErrors = useMemo(() => {
+    if (!loaded) return {}
+    const found = validateDraft(loaded.draft, isEdit ? loaded.original : null)
+    if (!isEdit && owner?.organizationId && owner.collectionIds.length === 0) {
+      found["owner.collections"] = "Choose at least one collection."
+    }
+    return found
+  }, [loaded, isEdit, owner])
   const dirty = loaded ? draftChanged(loaded.original, loaded.draft) : false
   /** The item changed on the server (seen through a sync) since the form opened. */
   const changedElsewhere = Boolean(
@@ -90,20 +106,36 @@ export function useItemForm(target: FormTarget, vault: Vault) {
     if (save.status === "error") setSave({ status: "idle" })
   }
 
+  function setOwner(next: ItemOwner) {
+    setOwnerState(next)
+    if (save.status === "error") setSave({ status: "idle" })
+  }
+
   /** Saves the draft; resolves to the saved item's id (and, for an edit, what it replaced), or null when not saved. */
   async function submit(): Promise<{ id: string; edit: SavedEdit | null } | null> {
     if (!loaded || save.status === "saving") return null
     setSubmitted(true)
     if (Object.keys(errors).length > 0) return null
+    if (!loaded.item && !owner) return null
     setSave({ status: "saving" })
     try {
-      const edit = loaded.item ? await updateItem(loaded.item, loaded.original, loaded.draft, vault) : null
-      const cipher = edit ? edit.cipher : await createItem(loaded.draft, vault)
+      const { item, original, draft: current } = loaded
+      const organizationId = owner?.organizationId
+      // Both go through the organization key guardrail: an edit of an organization's item (and its version
+      // history file) in `updateItem`, a new item in `createOrgItem`.
+      const edit = item ? await run(() => updateItem(item, original, current, vault)) : null
+      const cipher = edit
+        ? edit.cipher
+        : organizationId
+          ? await run(() => createOrgItem(current, vault, { organizationId, collectionIds: owner.collectionIds }))
+          : await createItem(current, vault)
       await storeCipher(queryClient, cipher)
       setSave({ status: "idle" })
       return { id: cipher.id, edit }
     } catch (error) {
-      if (error instanceof ConflictError) {
+      if (error instanceof WriteCancelledError) {
+        setSave({ status: "idle" })
+      } else if (error instanceof ConflictError) {
         setSave({ status: "conflict" })
       } else {
         console.error(error)
@@ -130,6 +162,8 @@ export function useItemForm(target: FormTarget, vault: Vault) {
 
   return {
     draft,
+    owner,
+    setOwner,
     original: loaded?.original ?? null,
     loadError,
     update,

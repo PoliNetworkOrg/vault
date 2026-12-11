@@ -15,7 +15,7 @@ import {
   decryptPasswordHistory,
   restoreTarget,
 } from "@/lib/vault/password-history"
-import { canRestore, restorePasswordHistory } from "@/lib/vault/restore"
+import { canRestoreHere, restorePasswordHistory } from "@/lib/vault/restore"
 import { RestoreError } from "@/lib/vault/snapshot"
 
 import { FieldRow } from "../field-row"
@@ -76,7 +76,7 @@ export function PasswordHistoryList({ item, vault }: { item: VaultItem; vault: V
     }
   }
 
-  const restorable = canRestore(item)
+  const restorable = canRestoreHere(item, vault)
   return (
     <dl className="divide-y">
       {entries.map((entry, index) => {

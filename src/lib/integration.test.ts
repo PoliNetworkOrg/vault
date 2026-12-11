@@ -362,7 +362,7 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
         // key, contents under the attachment key, [type][iv][mac][data].
         const keyBytes = Buffer.from(await decryptBytes(stored.attachments![0]!.key!, getKeys().userKey))
         const attachment = stored.attachments![0]!
-        expect(await decryptString(attachment.fileName, getKeys().userKey)).toBe(HISTORY_FILE_NAME)
+        expect(await decryptString(attachment.fileName!, getKeys().userKey)).toBe(HISTORY_FILE_NAME)
         const meta = await authedFetch<{ url: string }>(`/api/ciphers/${cipher.id}/attachment/${attachment.id}`)
         const bytes = Buffer.from(
           await (await serverFetch(new URL(meta.url).pathname + new URL(meta.url).search)).arrayBuffer()
