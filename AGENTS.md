@@ -148,7 +148,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 - **Same origin only.** The client calls relative paths and is served by Vaultwarden in production. It must stay
   within Vaultwarden's Content Security Policy: no inline scripts or styles injected as scripts, no `eval`, no
   third-party hosts for scripts, fonts, images or API calls. No workers (`worker-src 'none'` in the image), and no
-  HTML or script from strings: the image reports Trusted Types violations, and none should appear.
+  HTML or script from strings: the image enforces Trusted Types with no policy allowed (`trusted-types 'none'`), so
+  such a sink, `dangerouslySetInnerHTML` included, breaks the page. Scripts load only from the client's own files
+  (`$client_scripts` in `docker/nginx/default.conf.template`: `/assets/`, `/theme-init.js`, `/sso-connector.js`), never
+  from a proxied path: a new script file outside `/assets/` goes in that list, with a case in `scripts/test-image.mjs`.
 - **The server's answers never act as the client's origin.** In the image, every proxied path
   (`docker/nginx/default.conf.template`) refuses service worker script fetches, drops the server's CSP,
   `Service-Worker-Allowed`, `Clear-Site-Data`, HSTS, reporting, `WWW-Authenticate`, `Set-Cookie`, `Refresh`, `Link`,

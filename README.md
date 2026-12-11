@@ -381,7 +381,10 @@ That holds only when the server can't change the client's code, so the two modes
   and reporting headers (`NEL`, `Report-To`, `Reporting-Endpoints`) are removed; and every proxied answer gets
   `Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`
   and `X-Frame-Options: DENY`, so any HTML the server returns runs with no script, in an opaque origin. The client's
-  own policy adds `worker-src 'none'`. The server can't make the browser show its own sign-in dialog on the client's
+  own policy adds `worker-src 'none'`, loads scripts only from the client's own files (`/assets/`, `/theme-init.js`,
+  `/sso-connector.js`: a file the server answers can't run as the client's script even if some bug let a page name
+  it) and enforces Trusted Types with no policy allowed (`require-trusted-types-for 'script'; trusted-types 'none'`):
+  nothing can turn a string into HTML or script. The server can't make the browser show its own sign-in dialog on the client's
   host (`WWW-Authenticate` is removed: what the user typed there, likely the master password, would go to the server),
   set or read cookies there (`Set-Cookie` removed, `Cookie` never forwarded), send the browser elsewhere (`Refresh`
   removed, and a redirect keeps only its path on this host, or is dropped when it isn't a plain path), preload
@@ -404,6 +407,11 @@ Rules for whoever runs the ingress (Traefik, Cloudflare, another nginx) in front
   `/attachments` on the client's host to Vaultwarden directly, it must apply the same header rules as
   `docker/nginx/default.conf.template`, or the protection is gone. Don't add a second, laxer route to Vaultwarden on
   that host.
+- **Pass the `Host` header through, and say the scheme.** The image names the client's script files with the host the
+  browser asked for, so the ingress must forward `Host` unchanged, and send `X-Forwarded-Proto: https` for the scheme
+  (Traefik does both by default). A rewritten `Host` blocks every script: the page stays blank, it never loosens the
+  policy. Without `X-Forwarded-Proto` the sources say `http://`, which browsers still match on the `https://` page
+  (Content Security Policy Level 3 allows the upgrade). A `Host` that isn't a plain host name and port gets `'self'`.
 
 **Unlock only on the client's host.** Single sign-on goes through the server's own address and back (see below), so
 a malicious server could end a genuine sign-in on a look-alike page of its own that asks for the master password. The

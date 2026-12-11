@@ -21,6 +21,21 @@ map $http_x_forwarded_for $forwarded_for {
     default "$http_x_forwarded_for, $realip_remote_addr";
 }
 
+# Where the client's own scripts are, as CSP sources with a path: the built files under /assets/, theme-init.js and
+# sso-connector.js, and nothing the server answers (/api, /attachments, …). A path needs a host, which only the request
+# knows: the Host the browser sent (with its port), under the scheme it used. Behind a TLS ingress nginx sees http, so
+# the scheme comes from X-Forwarded-Proto; without it, an http source still matches the https page (CSP Level 3
+# upgrade). A Host that isn't a plain host name falls back to 'self', any path on this origin.
+map $http_x_forwarded_proto $client_scheme {
+    default $scheme;
+    https   https;
+    http    http;
+}
+map $http_host $client_scripts {
+    default "'self'";
+    "~^[A-Za-z0-9.-]+(:[0-9]{1,5})?$" "$client_scheme://$http_host/assets/ $client_scheme://$http_host/theme-init.js $client_scheme://$http_host/sso-connector.js";
+}
+
 server {
     listen 8080;
     listen [::]:8080;

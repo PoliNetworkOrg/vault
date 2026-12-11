@@ -211,7 +211,7 @@ try {
   }
 
   console.log("The client's own files")
-  for (const path of ["/", "/index.html", "/theme-init.js"]) {
+  for (const path of ["/", "/index.html", "/theme-init.js", "/sso-connector.html"]) {
     await check(`${path}: the client's headers`, async () => {
       const response = await get(path)
       assert.equal(response.status, 200)
@@ -220,6 +220,35 @@ try {
       assert.equal(response.headers.get("set-cookie"), null)
     })
   }
+
+  console.log("Scripts and Trusted Types (A-04)")
+  const policy = async (headers = {}) => (await get("/", headers)).headers.get("content-security-policy") ?? ""
+  const directive = (csp, name) => csp.split(/;\s*/).find((entry) => entry.startsWith(`${name} `)) ?? ""
+  await check("Trusted Types are enforced, with no policy allowed", async () => {
+    const csp = await policy()
+    assert.match(csp, /require-trusted-types-for 'script'/)
+    assert.match(csp, /trusted-types 'none'/)
+    assert.equal((await get("/")).headers.get("content-security-policy-report-only"), null)
+  })
+  await check("scripts only from the client's own paths, on the host and port the browser used", async () => {
+    const origin = `http://127.0.0.1:${port}`
+    assert.equal(
+      directive(await policy(), "script-src"),
+      `script-src ${origin}/assets/ ${origin}/theme-init.js ${origin}/sso-connector.js 'wasm-unsafe-eval'`
+    )
+  })
+  await check("behind a TLS ingress, the scheme the browser used", async () => {
+    const csp = await policy({ "X-Forwarded-Proto": "https" })
+    assert.match(directive(csp, "script-src"), new RegExp(`^script-src https://127\\.0\\.0\\.1:${port}/assets/ `))
+    // Anything else is not a scheme: the connection's own.
+    assert.match(directive(await policy({ "X-Forwarded-Proto": "javascript" }), "script-src"), /^script-src http:\/\//)
+  })
+  await check("the index page loads only scripts the policy allows", async () => {
+    const page = (await get("/")).body
+    const sources = [...page.matchAll(/<script[^>]*\ssrc="([^"]+)"/g)].map((match) => match[1])
+    assert.ok(sources.length >= 2, "no scripts found")
+    for (const source of sources) assert.match(source, /^\/(assets\/|theme-init\.js$)/, source)
+  })
 
   console.log("The client's address for Vaultwarden (A-09)")
   // This test reaches the image through Docker's port publishing, from a private address: a trusted proxy by default.
