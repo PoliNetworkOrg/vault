@@ -28,6 +28,7 @@ import {
   trashItem,
   updateItem,
 } from "@/lib/vault/mutations"
+import { trustNamespace, trustStore } from "@/lib/vault/org-trust-store"
 import { buildCipherRequest } from "@/lib/vault/payload"
 import { loadItemHistory, restoreVersion } from "@/lib/vault/restore"
 import { checkRevision, fetchRevision } from "@/lib/vault/revision"
@@ -271,7 +272,12 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
     })
 
     /** An item as another client or a newer server would store it, seeded through the API directly. */
-    const seedUnmodelled = async (userId: string, key: SymmetricKey, wrappedKey: string | null) => {
+    const seedUnmodelled = async (
+      userId: string,
+      key: SymmetricKey,
+      wrappedKey: string | null,
+      { passkey = true }: { passkey?: boolean } = {}
+    ) => {
       const e = (text: string) => encryptString(text, key)
       const seeded = await authedFetch<Cipher>("/api/ciphers", {
         method: "POST",
@@ -291,14 +297,16 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
             password: await e("hunter2"),
             totp: null,
             uris: [{ uri: await e("https://example.org"), match: 3, uriChecksum: null, futureUriField: 7 }],
-            fido2Credentials: [
-              {
-                credentialId: await e("credential"),
-                keyType: await e("public-key"),
-                counter: await e("0"),
-                creationDate: "2026-01-01T00:00:00.000Z",
-              },
-            ],
+            fido2Credentials: passkey
+              ? [
+                  {
+                    credentialId: await e("credential"),
+                    keyType: await e("public-key"),
+                    counter: await e("0"),
+                    creationDate: "2026-01-01T00:00:00.000Z",
+                  },
+                ]
+              : null,
             futureLoginField: { nested: [1, 2, 3] },
             autofillOnPageLoad: true,
           },
@@ -345,7 +353,8 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
     it("gives an item without a key its own with the next edit, keeping every value and what it doesn't model", async () => {
       const vault = await sync()
       const userKey = getKeys().userKey
-      const seeded = await seedUnmodelled(vault.userId, userKey, null)
+      // No passkey: this client doesn't show passkeys, so an item with one is never re-keyed (A-01, below).
+      const seeded = await seedUnmodelled(vault.userId, userKey, null, { passkey: false })
       expect(seeded.key ?? null).toBeNull()
 
       const fresh = await sync()
@@ -358,8 +367,8 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
       expect(raw64).toHaveLength(64)
       const itemKey = await importSymmetricKey(raw64)
       expect(await decryptString(after.name, itemKey)).toBe("Unmodelled (edited)")
-      // Every other value opens under the item key to what it held, passkeys and password history included; plain
-      // fields from newer servers are kept as they were.
+      // Every other value opens under the item key to what it held, password history included; plain fields from
+      // newer servers are kept as they were.
       const { name: _n, revisionDate: _r, key: _k, ...rest } = seeded
       const count = await expectSameValues(
         rest,
@@ -373,11 +382,25 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
           // The edit added its version history file.
           path === "$.attachments"
       )
-      // username, password, the URI and its copy in `login.uri`; 3 passkey values; 3 field names and values; history
-      expect(count).toBe(11)
+      // username, password, the URI and its copy in `login.uri`; 3 field names and values; history
+      expect(count).toBe(8)
       // The URI had no checksum and the user didn't type it: the migration doesn't vouch for it (`vouchedUris`).
       expect(after.login!.uris![0]!.uriChecksum ?? null).toBeNull()
       expect(find(await sync(), seeded.id)).toMatchObject({ broken: false, login: { password: "hunter2" } })
+    })
+
+    it("edits an item holding a passkey without giving it a key, so nothing it doesn't show is re-encrypted (A-01)", async () => {
+      const vault = await sync()
+      const seeded = await seedUnmodelled(vault.userId, getKeys().userKey, null)
+      const fresh = await sync()
+      const original = await draftOf(fresh, seeded.id)
+      await updateItem(find(fresh, seeded.id), original, { ...original, name: "Unmodelled (edited)" }, fresh)
+
+      const after = await raw(seeded.id)
+      expect(after.key ?? null).toBeNull()
+      expect(after.login?.fido2Credentials).toEqual(seeded.login?.fido2Credentials)
+      expect(after.login?.password).toBe(seeded.login?.password)
+      expect(find(await sync(), seeded.id)).toMatchObject({ name: "Unmodelled (edited)", broken: false })
     })
 
     it("creates items with a key of their own, under the user key", async () => {
@@ -469,20 +492,36 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
         return Buffer.concat([decipher.update(bytes.subarray(49)), decipher.final()])
       }
 
-      it("moves the history and attachments of an item without a key under the key its next edit gives it", async () => {
-        const vault = await sync()
-        const userKey = getKeys().userKey
-        // Written as on a server older than item keys: the item and its first history file under the user key.
+      /**
+       * Writes as on a server older than item keys, on a device that never saw one store them: item keys only go one
+       * way (A-08), so this device's record of them is set aside for `run`, then put back.
+       */
+      const asOldServer = async (run: () => Promise<void>) => {
+        const namespace = await trustNamespace(getKeys().pinKey!)
+        const book = trustStore.load(namespace)
+        if (book) trustStore.save(namespace, { orgs: book.orgs, ...(book.account && { account: book.account }) })
         resetItemKeySupport()
         vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
           input === "/api/config"
             ? Promise.resolve(new Response(JSON.stringify({ version: "2023.1.0" })))
             : serverFetch(input, init)
         )
-        let id = ""
         try {
+          await run()
+        } finally {
+          vi.stubGlobal("fetch", serverFetch)
+          if (book) trustStore.save(namespace, book)
+          resetItemKeySupport()
+        }
+      }
+
+      /** An item without a key and its first history file, both under the user key. */
+      const keylessWithHistory = async (name: string) => {
+        const vault = await sync()
+        let id = ""
+        await asOldServer(async () => {
           const draft = emptyDraft(CipherType.Login)
-          draft.name = "Migrating with history"
+          draft.name = name
           draft.login.password = "v1"
           const cipher = await createItem(draft, vault)
           created.push(cipher.id)
@@ -490,11 +529,31 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
           expect(cipher.key ?? null).toBeNull()
           expect((await editPassword(id, "v2")).history).toBe("saved")
           expect((await raw(id)).key ?? null).toBeNull()
-        } finally {
-          vi.stubGlobal("fetch", serverFetch)
-          resetItemKeySupport()
-        }
-        // And an ordinary attachment, its key under the user key, as an older client uploads it.
+        })
+        return id
+      }
+
+      it("moves the history of an item without a key under the key its next edit gives it", async () => {
+        const id = await keylessWithHistory("Migrating with history")
+        const userKey = getKeys().userKey
+
+        // The edit that migrates: a new item key, the history moved into a new file under it.
+        expect((await editPassword(id, "v3")).history).toBe("saved")
+        const after = await raw(id)
+        expect(after.key).toBeTruthy()
+        const itemKey = await cipherKey(after, userKey)
+        expect(after.attachments).toHaveLength(1)
+        expect(await decryptString(after.attachments![0]!.fileName!, itemKey)).toBe(HISTORY_FILE_NAME)
+        const history = await versionsOf(id)
+        expect(history.damaged).toBe(false)
+        expect(history.versions.map((version) => version.snapshot.login?.password)).toEqual(["v2", "v1"])
+        expect(history.passwordHistory.map((entry) => entry.value)).toEqual(["v2", "v1"])
+      }, 20_000)
+
+      it("doesn't give a key to an item with another attachment, which it couldn't check (A-01)", async () => {
+        const id = await keylessWithHistory("Keyless with a receipt")
+        const userKey = getKeys().userKey
+        // An ordinary attachment, its key under the user key, as an older client uploads it.
         const fileKey = nodeCrypto.randomBytes(64)
         const iv = nodeCrypto.randomBytes(16)
         const aes = nodeCrypto.createCipheriv("aes-256-cbc", fileKey.subarray(0, 32), iv)
@@ -514,23 +573,16 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
         const form = new FormData()
         form.append("data", new Blob([new Uint8Array(file)]), "receipt.txt")
         await authedFetch(`/api/ciphers/${id}/attachment/${upload.attachmentId}`, { method: "POST", body: form })
-        expect((await raw(id)).attachments).toHaveLength(2)
 
-        // The edit that migrates: a new item key, the receipt re-wrapped, the history moved into a new file under it.
+        // The edit goes ahead without the migration: the receipt and the item stay under the user key.
         expect((await editPassword(id, "v3")).history).toBe("saved")
         const after = await raw(id)
-        expect(after.key).toBeTruthy()
-        const itemKey = await cipherKey(after, userKey)
-        expect(after.attachments).toHaveLength(2)
+        expect(after.key ?? null).toBeNull()
         const receipt = after.attachments!.find((attachment) => attachment.id === upload.attachmentId)!
-        expect(await decryptString(receipt.fileName!, itemKey)).toBe("receipt.txt")
-        expect((await readFile(id, receipt, itemKey)).toString()).toBe("A scanned receipt.")
-        const historyFile = after.attachments!.find((attachment) => attachment.id !== upload.attachmentId)!
-        expect(await decryptString(historyFile.fileName!, itemKey)).toBe(HISTORY_FILE_NAME)
+        expect(await decryptString(receipt.fileName!, userKey)).toBe("receipt.txt")
+        expect((await readFile(id, receipt, userKey)).toString()).toBe("A scanned receipt.")
         const history = await versionsOf(id)
-        expect(history.damaged).toBe(false)
         expect(history.versions.map((version) => version.snapshot.login?.password)).toEqual(["v2", "v1"])
-        expect(history.passwordHistory.map((entry) => entry.value)).toEqual(["v2", "v1"])
       }, 20_000)
 
       it("leaves no version behind when the server refuses the edit", async () => {

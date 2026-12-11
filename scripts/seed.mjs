@@ -2,10 +2,11 @@
 // the way a Bitwarden client does. For development only: never point it at a real server.
 //
 //   node scripts/seed.mjs [server URL]   (default http://127.0.0.1:8099)
+//   VAULT_SEED_EMAIL=… names the account (default tester@example.org): `pnpm test:integration` seeds fresh ones.
 import * as crypto from "node:crypto"
 
 const server = process.argv[2] ?? "http://127.0.0.1:8099"
-export const email = "tester@example.org"
+export const email = process.env.VAULT_SEED_EMAIL || "tester@example.org"
 export const password = "correct horse battery staple"
 const kdf = { kdf: 1, kdfIterations: 3, kdfMemory: 64, kdfParallelism: 4 }
 

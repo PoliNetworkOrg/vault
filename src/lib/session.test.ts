@@ -58,6 +58,24 @@ describe("the account's user id on this device (A-02)", () => {
   }, 30_000)
 })
 
+describe("signing out everywhere", () => {
+  afterEach(() => {
+    session.signOut()
+    calls.length = 0
+  })
+
+  it("checks the password on this device first: a wrong one sends nothing", async () => {
+    await newSsoAccount()
+    calls.length = 0
+    await expect(session.signOutEverywhere(`${PASSWORD}!`)).rejects.toBeInstanceOf(session.WrongPasswordError)
+    expect(calls).toEqual([])
+    expect(session.getStatus()).toBe("unlocked")
+    await session.signOutEverywhere(PASSWORD)
+    expect(calls.map((call) => call.path)).toEqual(["/api/accounts/security-stamp"])
+    expect(session.getStatus()).toBe("signed-out")
+  }, 30_000)
+})
+
 describe("single sign-on's starting address (A-10)", () => {
   const navigated: string[] = []
   const stored = new Map<string, string>()

@@ -1,8 +1,7 @@
-// Writes into an organization against a real Vaultwarden, seeded with `pnpm seed` and `pnpm seed:org`: creating in
-// a collection, moving a personal item in, changing collections, read-only collections, the personal ownership
-// policy and the organization-key guardrail. Opt-in, like `integration.test.ts`:
-//   VAULT_TEST_SERVER=http://127.0.0.1:8099 VAULT_TEST_EMAIL=tester@example.org VAULT_TEST_MEMBER_EMAIL=member@…
-//   VAULT_TEST_PASSWORD=… pnpm test:integration
+// Writes into an organization against a real Vaultwarden: creating in a collection, moving a personal item in,
+// changing collections, read-only collections, the personal ownership policy and the organization-key guardrail.
+// Opt-in, like `integration.test.ts`: `pnpm test:integration` registers fresh accounts for each run (`seed.mjs`,
+// `seed-org.mjs`) and runs both files against them.
 // Use test accounts on a disposable server, never a real one.
 import * as node from "node:crypto"
 
@@ -442,7 +441,7 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
     ).rejects.toThrow(/Enterprise Policy/)
   })
 
-  it("moves a personal item into the organization, keeping what it doesn't model and its attachment", async () => {
+  it("moves a personal item into the organization, keeping what it doesn't model", async () => {
     await signInAs(ownerEmail)
     let vault = await sync()
     const userKey = getKeys().userKey
@@ -469,19 +468,6 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
               uriChecksum: await e(node.createHash("sha256").update("https://move.example.org").digest("base64")),
             },
           ],
-          fido2Credentials: [
-            {
-              credentialId: await e("credential-id"),
-              keyType: await e("public-key"),
-              keyAlgorithm: await e("ECDSA"),
-              keyCurve: await e("P-256"),
-              keyValue: await e("private-key-material"),
-              rpId: await e("move.example.org"),
-              counter: await e("7"),
-              discoverable: await e("true"),
-              creationDate: "2026-01-01T00:00:00.000Z",
-            },
-          ],
           futureLoginField: { nested: [1, 2, 3] },
         },
         fields: [
@@ -492,23 +478,6 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
       })
     )
     created.push(personal.id)
-
-    // An attachment, its key wrapped under the user key (no item key), uploaded the v2 way.
-    const fileKey = node.randomBytes(64)
-    const file = Buffer.from("A scanned receipt.")
-    const encryptedFile = encryptFile(file, fileKey)
-    const upload = await authedFetch<{ attachmentId: string }>(
-      `/api/ciphers/${personal.id}/attachment/v2`,
-      json({
-        key: await encryptBytes(new Uint8Array(fileKey), userKey),
-        fileName: await e("receipt.pdf"),
-        fileSize: encryptedFile.length,
-        adminRequest: false,
-      })
-    )
-    const form = new FormData()
-    form.append("data", new Blob([new Uint8Array(encryptedFile)]), "receipt.pdf")
-    await authedFetch(`/api/ciphers/${personal.id}/attachment/${upload.attachmentId}`, { method: "POST", body: form })
 
     vault = await sync()
     const before = await raw(personal.id)
@@ -542,14 +511,10 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
     const { revisionDate: _r, organizationId: _o, collectionIds: _c, attachments: _a, key: _k, ...values } = before
     expect(
       await expectSameValues(values, userKey, after, itemKey)
-      // name, notes; username, password, totp, the URI, its checksum and its copy in `login.uri`; 8 passkey values; 3
-      // of the fields; the password history
-    ).toBe(20)
+      // name, notes; username, password, totp, the URI, its checksum and its copy in `login.uri`; 3 of the fields;
+      // the password history
+    ).toBe(12)
     await expect(decryptString(after.name, orgKeyNow)).rejects.toThrow()
-    const fido = after.login?.fido2Credentials as Record<string, string>[]
-    expect(await decryptString(fido[0]!.keyValue!, itemKey)).toBe("private-key-material")
-    expect(await decryptString(fido[0]!.counter!, itemKey)).toBe("7")
-    expect(fido[0]!.creationDate).toBe("2026-01-01T00:00:00.000Z")
     expect(await decryptString(after.passwordHistory![0]!.password, itemKey)).toBe("previous")
     // The URI's checksum verified under the user key, so it is carried over: Bitwarden clients keep the URI.
     expect(await decryptString(after.login!.uris![0]!.uriChecksum!, itemKey)).toBe(
@@ -559,24 +524,96 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
     expect(after.login?.uris?.[0]?.match).toBe(3)
     expect(after.fields?.[1]?.linkedId).toBe(101)
     expect(after.login?.password).not.toBe(before.login?.password)
-    expect(await readAttachment(vault, after, upload.attachmentId)).toEqual(file)
 
-    // A member of the collection reads all of it, the attachment included, and edits it under the same key.
+    // A member of the collection reads all of it and edits it under the same key.
     await signInAs(memberEmail)
     let memberVault = await sync()
     expect(byId(memberVault, personal.id)).toMatchObject({ broken: false, login: { password: "current" } })
-    expect(await readAttachment(memberVault, await raw(personal.id), upload.attachmentId)).toEqual(file)
     expect((await editPassword(memberVault, personal.id, "edited after the move")).history).toBe("saved")
     const edited = await raw(personal.id)
     expect(edited.key).toBe(after.key)
     memberVault = await sync()
     expect(byId(memberVault, personal.id).login?.password).toBe("edited after the move")
-    expect(await readAttachment(memberVault, edited, upload.attachmentId)).toEqual(file)
     const memberHistory = await loadItemHistory(byId(memberVault, personal.id), memberVault)
     expect(memberHistory.versions.map((version) => version.snapshot.login?.password)).toEqual(["current"])
 
     await signInAs(ownerEmail)
     expect(byId(await sync(), personal.id).login?.password).toBe("edited after the move")
+  }, 30_000)
+
+  it("refuses to move an item holding a passkey or an attachment other than its history, sending nothing (A-01)", async () => {
+    await signInAs(ownerEmail)
+    let vault = await sync()
+    const userKey = getKeys().userKey
+    const e = (text: string) => encryptString(text, userKey)
+    const personal = async (name: string, login: Record<string, unknown> = {}) => {
+      const cipher = await authedFetch<Cipher>(
+        "/api/ciphers",
+        json({
+          encryptedFor: vault.userId,
+          type: CipherType.Login,
+          name: await e(name),
+          notes: null,
+          favorite: false,
+          reprompt: 0,
+          folderId: null,
+          organizationId: null,
+          login: { username: await e("mover"), password: await e("current"), totp: null, uris: [], ...login },
+        })
+      )
+      created.push(cipher.id)
+      return cipher
+    }
+    const withPasskey = await personal("With a passkey", {
+      fido2Credentials: [
+        {
+          credentialId: await e("credential-id"),
+          keyType: await e("public-key"),
+          keyValue: await e("private-key-material"),
+          rpId: await e("move.example.org"),
+          counter: await e("7"),
+          creationDate: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    })
+    const withReceipt = await personal("With a receipt")
+    // An attachment, its key wrapped under the user key (no item key), uploaded the v2 way.
+    const fileKey = node.randomBytes(64)
+    const encryptedFile = encryptFile(Buffer.from("A scanned receipt."), fileKey)
+    const upload = await authedFetch<{ attachmentId: string }>(
+      `/api/ciphers/${withReceipt.id}/attachment/v2`,
+      json({
+        key: await encryptBytes(new Uint8Array(fileKey), userKey),
+        fileName: await e("receipt.pdf"),
+        fileSize: encryptedFile.length,
+        adminRequest: false,
+      })
+    )
+    const form = new FormData()
+    form.append("data", new Blob([new Uint8Array(encryptedFile)]), "receipt.pdf")
+    await authedFetch(`/api/ciphers/${withReceipt.id}/attachment/${upload.attachmentId}`, {
+      method: "POST",
+      body: form,
+    })
+
+    vault = await sync()
+    const instagram = collectionId(vault, "Social/Instagram")
+    for (const [cipher, reason] of [
+      [withPasskey, /passkey/],
+      [withReceipt, /attachments/],
+    ] as const) {
+      const before = await raw(cipher.id)
+      const sent = await sentDuring(async () => {
+        await expect(
+          shareItem(byId(vault, cipher.id), vault, {
+            organizationId: organization(vault).id,
+            collectionIds: [instagram],
+          })
+        ).rejects.toThrow(reason)
+      })
+      expect(sent).toEqual([])
+      expect(await raw(cipher.id)).toEqual(before)
+    }
   }, 30_000)
 
   it("gives an organization's item without a key its own with the next edit, readable by the other members", async () => {

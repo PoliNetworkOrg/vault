@@ -15,7 +15,7 @@
     "seed": "node scripts/seed.mjs",
     "seed:org": "node scripts/seed-org.mjs",
     "test:image": "node scripts/test-image.mjs",
-    "test:integration": "VAULT_TEST_SERVER=${VAULT_TEST_SERVER:-http://127.0.0.1:8099} VAULT_TEST_EMAIL=tester@example.org VAULT_TEST_MEMBER_EMAIL=member@example.org VAULT_TEST_PASSWORD=\"correct horse battery staple\" vp test run src/lib/integration.test.ts src/lib/org.integration.test.ts"
+    "test:integration": "node scripts/test-integration.mjs"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.1",

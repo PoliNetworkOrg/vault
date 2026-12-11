@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
-import { captureInvite, clearInvite, parseInvite, pendingInvite } from "./invite"
+const accepted: { path: string; body: unknown }[] = []
+vi.mock("@/lib/session", () => ({
+  authedFetch: async (path: string, init: RequestInit = {}) => {
+    accepted.push({ path, body: JSON.parse(init.body as string) })
+    return null
+  },
+}))
+
+const { acceptPendingInvite, captureInvite, clearInvite, parseInvite, pendingInvite } = await import("./invite")
 
 const stored = new Map<string, string>()
 const org = "0a1b2c3d-1111-4222-8333-444455556666"
@@ -44,5 +52,25 @@ describe("organization invitations", () => {
     captureInvite({ hash: "#/vault", pathname: "/", search: "" } as Location, { replaceState } as unknown as History)
     expect(replaceState).not.toHaveBeenCalled()
     expect(pendingInvite()).toBeNull()
+  })
+})
+
+describe("accepting an invitation", () => {
+  it("sends the token, and never enrolls in the organization's account recovery", async () => {
+    captureInvite(
+      { hash: link, pathname: "/", search: "" } as Location,
+      { replaceState: vi.fn() } as unknown as History
+    )
+    expect(await acceptPendingInvite()).toBe("PoliNetwork")
+    // A reset password key would be this account's user key encrypted to a key the server provides.
+    expect(accepted).toEqual([
+      {
+        path: `/api/organizations/${org}/users/${member}/accept`,
+        body: { token: "eyJ.invite.jwt", resetPasswordKey: null },
+      },
+    ])
+    expect(pendingInvite()).toBeNull()
+    expect(await acceptPendingInvite()).toBeNull()
+    expect(accepted).toHaveLength(1)
   })
 })

@@ -4,12 +4,13 @@
 // server.
 //
 //   node scripts/seed-org.mjs [server URL]   (default http://127.0.0.1:8099)
+//   VAULT_SEED_EMAIL and VAULT_SEED_MEMBER_EMAIL name the accounts (defaults tester@ and member@example.org).
 import * as crypto from "node:crypto"
 
 const server = process.argv[2] ?? "http://127.0.0.1:8099"
 const password = "correct horse battery staple"
-const owner = { email: "tester@example.org", password }
-export const member = { email: "member@example.org", password, name: "Member" }
+const owner = { email: process.env.VAULT_SEED_EMAIL || "tester@example.org", password }
+export const member = { email: process.env.VAULT_SEED_MEMBER_EMAIL || "member@example.org", password, name: "Member" }
 const kdf = { kdf: 1, kdfIterations: 3, kdfMemory: 64, kdfParallelism: 4 }
 
 const b64 = (bytes) => Buffer.from(bytes).toString("base64")

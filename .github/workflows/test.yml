@@ -48,8 +48,6 @@ jobs:
       - name: Integration test
         run: |
           until curl -sf http://127.0.0.1:8099/alive; do sleep 1; done
-          pnpm seed
-          pnpm seed:org
           pnpm test:integration
       - name: Build
         run: pnpm build

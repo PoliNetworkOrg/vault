@@ -245,14 +245,14 @@ The dev server proxies `/api`, `/identity`, `/icons`, `/notifications` and `/att
 talks to the server as if it were served by it. Point it at another server only with an account you can afford to
 test with.
 
-| Command                 | What it does                                                            |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `pnpm dev`              | Development server                                                      |
-| `pnpm build`            | Production build in `dist/`                                             |
-| `pnpm check`            | Format check, lint and type-aware checks (Vite+: Oxfmt, Oxlint)         |
-| `pnpm typecheck`        | TypeScript                                                              |
-| `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, edits)    |
-| `pnpm test:integration` | Against the local, seeded Vaultwarden: personal and organization writes |
+| Command                 | What it does                                                                |
+| ----------------------- | --------------------------------------------------------------------------- |
+| `pnpm dev`              | Development server                                                          |
+| `pnpm build`            | Production build in `dist/`                                                 |
+| `pnpm check`            | Format check, lint and type-aware checks (Vite+: Oxfmt, Oxlint)             |
+| `pnpm typecheck`        | TypeScript                                                                  |
+| `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, edits)        |
+| `pnpm test:integration` | Against the local Vaultwarden, with fresh accounts each run (it seeds them) |
 
 ### Single sign-on
 
