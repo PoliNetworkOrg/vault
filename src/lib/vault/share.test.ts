@@ -133,10 +133,37 @@ async function keys() {
   }
 }
 
-const options = { organizationId: "org-1", collectionIds: ["col-1"], userId: "user-1" }
+const options = { organizationId: "org-1", collectionIds: ["col-1"], userId: "user-1", itemKey: null }
+
+/** A new item key as `newItemKey` makes it, here with Node: 64 random bytes wrapped under the organization key. */
+async function freshItemKey(orgKey: Buffer) {
+  const raw = node.randomBytes(64)
+  return { raw, itemKey: { key: await importSymmetricKey(new Uint8Array(raw)), wrapped: encrypt(raw, orgKey) } }
+}
+
+const sha256 = (text: string) => node.createHash("sha256").update(text, "utf8").digest("base64")
+
+/** The parts of a request compared value by value: what the server computes and the move's own fields set aside. */
+function storedParts(cipher: Cipher) {
+  const { organizationId: _p, attachments: _a, object: _ob, id: _id, edit: _ed, viewPassword: _v, ...kept } = cipher
+  const { permissions: _pe, creationDate: _c, revisionDate: _r, deletedDate: _d, collectionIds: _ci, ...stored } = kept
+  return stored
+}
+
+function sentParts(request: Record<string, unknown>) {
+  const { organizationId: _o, encryptedFor: _e, lastKnownRevisionDate: _l, attachments2, ...sent } = request
+  return { sent, attachments2: attachments2 as Record<string, { fileName: string; key: string }> | undefined }
+}
+
+/** The URIs without their checksums, which a move to a new item key may compute again. */
+function withoutChecksums<T extends Record<string, unknown>>(value: T): T {
+  const login = value.login as { uris?: Record<string, unknown>[] } | undefined
+  if (!login?.uris) return value
+  return { ...value, login: { ...login, uris: login.uris.map(({ uriChecksum: _u, ...uri }) => uri) } }
+}
 
 describe("buildShareRequest", () => {
-  it("re-encrypts every value of an item without its own key, keeping everything else", async () => {
+  it("on an older server, re-encrypts every value of an item without its own key, keeping everything else", async () => {
     const { userKey, orgKey, user, org } = await keys()
     const cipher = personalItem(userKey)
     const request = await buildShareRequest({ cipher, userKey: user, orgKey: org, ...options })
@@ -176,7 +203,7 @@ describe("buildShareRequest", () => {
     expect(decrypt(rewrapped.key, orgKey).equals(decrypt(attachment.key, userKey))).toBe(true)
   })
 
-  it("only wraps the item key again for an item with its own key", async () => {
+  it("on an older server, only wraps the item key again for an item with its own key", async () => {
     const { userKey, orgKey, user, org } = await keys()
     const itemKey = node.randomBytes(64)
     const withKey = { ...personalItem(itemKey), key: encrypt(itemKey, userKey) }
@@ -191,16 +218,68 @@ describe("buildShareRequest", () => {
     expect(request.cipher).not.toHaveProperty("attachments2")
   })
 
-  it("refuses rather than lose part of the item", async () => {
-    const { userKey, user, org } = await keys()
+  it("gives an item without a key a new item key, and every value under it", async () => {
+    const { userKey, orgKey, user, org } = await keys()
     const cipher = personalItem(userKey)
-    const refuse = (changed: Cipher) =>
-      expect(buildShareRequest({ cipher: changed, userKey: user, orgKey: org, ...options })).rejects.toBeInstanceOf(
-        ShareRefusedError
-      )
+    const { raw, itemKey } = await freshItemKey(orgKey)
+    const request = await buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, itemKey })
 
-    // An attachment from before attachment keys would need its file uploaded again.
+    // The item key is the new one, wrapped under the organization key as a type 2 EncString.
+    expect(request.cipher.key).toBe(itemKey.wrapped)
+    expect(decrypt(request.cipher.key, orgKey).equals(raw)).toBe(true)
+
+    const { sent, attachments2 } = sentParts(request.cipher)
+    const { key: _key, ...stored } = storedParts(cipher)
+    const { key: _sentKey, ...sentValues } = sent
+    // name, notes; username, password, totp, uri; 2 URIs; 8 passkey values; 3 field values; history
+    expect(expectReencrypted(withoutChecksums(stored), withoutChecksums(sentValues), userKey, raw)).toBe(20)
+    // Clients check URI checksums of items with a key and drop a URI whose checksum doesn't match: every URI gets
+    // the checksum of what it holds, the old (wrong or missing) ones are not carried over.
+    const uris = (sent.login as { uris: { uri: string; uriChecksum: string }[] }).uris
+    expect(decrypt(uris[0]!.uriChecksum, raw).toString()).toBe(sha256("https://mail.example.org"))
+    expect(decrypt(uris[1]!.uriChecksum, raw).toString()).toBe(sha256("androidapp://org.example.mail"))
+
+    // Attachment keys and names are wrapped under the new item key; the files don't change.
+    const attachment = cipher.attachments![0]!
+    expect(decrypt(attachments2!["att-1"]!.fileName, raw).toString()).toBe("scan.pdf")
+    expect(decrypt(attachments2!["att-1"]!.key, raw).equals(decrypt(attachment.key, userKey))).toBe(true)
+    // Nothing is left under the organization key itself, but the item key.
+    expect(() => decrypt(sent.name, orgKey)).toThrow(/MAC/)
+  })
+
+  it("gives an item with its own key a new one, keeping its checksums as they were", async () => {
+    const { userKey, orgKey, user, org } = await keys()
+    const oldItemKey = node.randomBytes(64)
+    const withKey = { ...personalItem(oldItemKey), key: encrypt(oldItemKey, userKey) }
+    const { raw, itemKey } = await freshItemKey(orgKey)
+    const request = await buildShareRequest({ cipher: withKey, userKey: user, orgKey: org, ...options, itemKey })
+
+    expect(decrypt(request.cipher.key, orgKey).equals(raw)).toBe(true)
+    const { sent, attachments2 } = sentParts(request.cipher)
+    const { key: _key, ...stored } = storedParts(withKey)
+    const { key: _sentKey, ...sentValues } = sent
+    // Everything, checksums included (re-encrypted as they were, valid or not), now under the new item key.
+    expect(expectReencrypted(stored, sentValues, oldItemKey, raw)).toBe(21)
+    expect(decrypt(attachments2!["att-1"]!.key, raw).equals(decrypt(withKey.attachments![0]!.key, oldItemKey))).toBe(
+      true
+    )
+  })
+
+  it("refuses rather than lose part of the item", async () => {
+    const { userKey, orgKey, user, org } = await keys()
+    const cipher = personalItem(userKey)
+    const { itemKey } = await freshItemKey(orgKey)
+    const refuse = async (changed: Cipher) => {
+      for (const key of [null, itemKey]) {
+        await expect(
+          buildShareRequest({ cipher: changed, userKey: user, orgKey: org, ...options, itemKey: key })
+        ).rejects.toBeInstanceOf(ShareRefusedError)
+      }
+    }
+
+    // An attachment from before attachment keys would need its file uploaded again; one without a name is damaged.
     await refuse({ ...cipher, attachments: [{ id: "old", fileName: cipher.name, key: null }] })
+    await refuse({ ...cipher, attachments: [{ id: "old", fileName: null, key: cipher.name }] })
     // A value that doesn't open with the user key.
     await refuse({ ...cipher, notes: encrypt("someone else's", node.randomBytes(64)) })
     // An asymmetric value where a symmetric one belongs.

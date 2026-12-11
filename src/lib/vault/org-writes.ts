@@ -5,6 +5,7 @@ import { UserFacingError } from "@/lib/user-error"
 
 import type { Vault, VaultItem } from "./decrypt"
 import type { ItemDraft } from "./draft"
+import { itemKeysEnabled, newItemKey } from "./item-key"
 import { ConflictError } from "./mutations"
 import { orgWriteKey } from "./org-guard"
 import { itemAccess, writableCollections } from "./organizations"
@@ -34,10 +35,14 @@ function checkCollections(vault: Vault, organizationId: string, collectionIds: r
   return unique
 }
 
-/** A stale copy is refused exactly, before the server's own one-second tolerance (see `updateItem`). */
-async function checkRevision(item: VaultItem): Promise<void> {
+/**
+ * A stale copy is refused exactly, before the server's own one-second tolerance (see `updateItem`). Returns the item
+ * as the server has it now, whose attachments may be newer than the vault's copy (they don't change the revision).
+ */
+async function checkRevision(item: VaultItem): Promise<Cipher> {
   const current = await authedFetch<Cipher>(cipherPath(item.id))
   if (current.revisionDate !== item.encrypted.revisionDate) throw new ConflictError()
+  return current
 }
 
 function conflictOr(error: unknown): unknown {
@@ -47,18 +52,23 @@ function conflictOr(error: unknown): unknown {
   return error
 }
 
-/** Creates an item in an organization, in the chosen collections (`POST /api/ciphers/create`). */
+/**
+ * Creates an item in an organization, in the chosen collections (`POST /api/ciphers/create`), under an item key of
+ * its own wrapped under the organization key where the server stores item keys (`item-key.ts`).
+ */
 export async function createOrgItem(
   draft: ItemDraft,
   vault: Vault,
   owner: { organizationId: string; collectionIds: readonly string[] }
 ): Promise<Cipher> {
   const collectionIds = checkCollections(vault, owner.organizationId, owner.collectionIds)
-  const key = await orgWriteKey(vault, owner.organizationId)
+  const orgKey = await orgWriteKey(vault, owner.organizationId)
+  const itemKey = (await itemKeysEnabled()) ? await newItemKey(orgKey) : null
   const cipher = await buildCipherRequest({
     draft,
     existing: null,
-    key,
+    key: itemKey?.key ?? orgKey,
+    wrappedItemKey: itemKey?.wrapped ?? null,
     userId: vault.userId,
     now: new Date(),
     newItemOrganizationId: owner.organizationId,
@@ -67,9 +77,9 @@ export async function createOrgItem(
 }
 
 /**
- * Moves a personal item into an organization (`PUT /api/ciphers/{id}/share`): every value is encrypted again under
- * the organization key, keeping everything the item holds (`share.ts`). There is no way back to the personal vault,
- * as in every Bitwarden client.
+ * Moves a personal item into an organization (`PUT /api/ciphers/{id}/share`): the item gets a new item key wrapped
+ * under the organization key, and every value is encrypted again under it, keeping everything the item holds
+ * (`share.ts`). There is no way back to the personal vault, as in every Bitwarden client.
  */
 export async function shareItem(
   item: VaultItem,
@@ -80,14 +90,16 @@ export async function shareItem(
   if (item.broken) throw new UserFacingError("This item couldn't be decrypted, so it can't be moved.")
   const collectionIds = checkCollections(vault, owner.organizationId, owner.collectionIds)
   const orgKey = await orgWriteKey(vault, owner.organizationId)
-  await checkRevision(item)
+  const current = await checkRevision(item)
+  const itemKey = (await itemKeysEnabled()) ? await newItemKey(orgKey) : null
   const body = await buildShareRequest({
-    cipher: item.encrypted,
+    cipher: { ...item.encrypted, attachments: current.attachments ?? null },
     userKey: getKeys().userKey,
     orgKey,
     organizationId: owner.organizationId,
     collectionIds,
     userId: vault.userId,
+    itemKey,
   })
   try {
     return await authedFetch<Cipher>(`${cipherPath(item.id)}/share`, { method: "PUT", ...jsonBody(body) })

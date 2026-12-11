@@ -11,8 +11,11 @@ import {
   assessOrgKey,
   createPinStore,
   derivePinKey,
+  markOrgKeyCompared,
+  orgKeyFingerprint,
   orgKeyForWrite,
   orgKeyPin,
+  parsePinRecord,
   trustOrgKey,
 } from "./org-trust"
 
@@ -33,6 +36,12 @@ function memoryStore(): PinStore & { entries: Map<string, string> } {
     entries,
     get: (userId, organizationId) => entries.get(`${userId}:${organizationId}`) ?? null,
     set: (userId, organizationId, pin) => void entries.set(`${userId}:${organizationId}`, pin),
+    compared: (userId, organizationId, pin) => entries.get(`${userId}:${organizationId}:compared`) === pin,
+    markCompared: (userId, organizationId, pin) => {
+      if (entries.get(`${userId}:${organizationId}`) !== pin) return false
+      entries.set(`${userId}:${organizationId}:compared`, pin)
+      return true
+    },
   }
 }
 
@@ -145,6 +154,74 @@ describe("orgKeyForWrite", () => {
   })
 })
 
+describe("comparing the fingerprint phrase", () => {
+  async function setup(evidence = { verified: 2, failed: 0 }) {
+    const realKey = node.randomBytes(64)
+    const store = createPinStore(() => undefined)
+    let served: Buffer = realKey
+    const context = {
+      userId: "user",
+      pinKey: await derivePinKey(bytes(node.randomBytes(64))),
+      unwrap: async () => bytes(served),
+      store,
+    }
+    const organization = { id: ORG, name: "PoliNetwork", encryptedKey: "4.unused", evidence }
+    return { store, context, organization, serve: (key: Buffer) => (served = key) }
+  }
+
+  it("marks the pinned key as compared, and a trusted key change clears the mark", async () => {
+    const { store, context, organization, serve } = await setup()
+    await orgKeyForWrite(organization, context)
+    const shown = await orgKeyFingerprint(organization, context)
+    expect(shown.words).toHaveLength(6)
+    expect(store.compared("user", ORG, shown.pin)).toBe(false)
+    await markOrgKeyCompared(organization, context, shown.pin)
+    expect(store.compared("user", ORG, shown.pin)).toBe(true)
+    // The mark doesn't change what writes may do.
+    await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+
+    serve(node.randomBytes(64))
+    const changed = await orgKeyFingerprint(organization, context)
+    expect(changed.words).not.toEqual(shown.words)
+    // A changed key is never trusted by a comparison: the review does that.
+    await expect(markOrgKeyCompared(organization, context, changed.pin)).rejects.toBeInstanceOf(OrgKeyChangedError)
+    await trustOrgKey(organization, context)
+    expect(store.compared("user", ORG, changed.pin)).toBe(false)
+  })
+
+  it("pins an unverified key the user compared, and refuses a mark for a key no longer served", async () => {
+    const { store, context, organization, serve } = await setup({ verified: 0, failed: 0 })
+    const shown = await orgKeyFingerprint(organization, context)
+    expect(store.get("user", ORG)).toBeNull()
+    serve(node.randomBytes(64))
+    await expect(markOrgKeyCompared(organization, context, shown.pin)).rejects.toThrow(
+      /changed while you were comparing/
+    )
+    expect(store.get("user", ORG)).toBeNull()
+
+    const current = await orgKeyFingerprint(organization, context)
+    await markOrgKeyCompared(organization, context, current.pin)
+    expect(store.get("user", ORG)).toBe(current.pin)
+    expect(store.compared("user", ORG, current.pin)).toBe(true)
+    await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+  })
+
+  it("reads records written before the mark existed, and ignores damaged ones", () => {
+    expect(parsePinRecord("cGlu")).toEqual({ pin: "cGlu", compared: false })
+    expect(parsePinRecord('{"pin":"cGlu","compared":true}')).toEqual({ pin: "cGlu", compared: true })
+    expect(parsePinRecord('{"pin":"cGlu"}')).toEqual({ pin: "cGlu", compared: false })
+    const errors = console.error
+    console.error = () => undefined
+    try {
+      expect(parsePinRecord("{broken")).toBeNull()
+    } finally {
+      console.error = errors
+    }
+    expect(parsePinRecord('{"compared":true}')).toBeNull()
+    expect(parsePinRecord(null)).toBeNull()
+  })
+})
+
 describe("createPinStore", () => {
   it("keeps pins in storage, per account and organization", () => {
     const data = new Map<string, string>()
@@ -157,6 +234,16 @@ describe("createPinStore", () => {
     expect(data.get(`org-key-pin:user:${ORG}`)).toBe("pin")
     expect(createPinStore(() => storage).get("user", ORG)).toBe("pin")
     expect(store.get("other", ORG)).toBeNull()
+
+    // The comparison mark lives in the same record; a new pin starts without it.
+    expect(store.markCompared("user", ORG, "other pin")).toBe(false)
+    expect(store.markCompared("user", ORG, "pin")).toBe(true)
+    expect(JSON.parse(data.get(`org-key-pin:user:${ORG}`)!)).toEqual({ pin: "pin", compared: true })
+    expect(createPinStore(() => storage).compared("user", ORG, "pin")).toBe(true)
+    expect(store.get("user", ORG)).toBe("pin")
+    store.set("user", ORG, "new pin")
+    expect(store.compared("user", ORG, "new pin")).toBe(false)
+    expect(data.get(`org-key-pin:user:${ORG}`)).toBe("new pin")
   })
 
   it("falls back to memory when storage refuses", () => {

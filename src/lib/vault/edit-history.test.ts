@@ -19,11 +19,12 @@ vi.mock("@/lib/session", () => ({
   authedFetch: (path: string, init?: RequestInit) => server.handle(path, init),
 }))
 
-const { decryptCipher } = await import("./decrypt")
+const { cipherKey, decryptCipher } = await import("./decrypt")
 const { decryptDraft } = await import("./draft")
 const { HISTORY_FILE_NAME } = await import("./history")
 const { loadHistory } = await import("./history-store")
 const { ConflictError, updateItem } = await import("./mutations")
+const { resetItemKeySupport } = await import("./item-key")
 const { loadItemHistory, restoreVersion } = await import("./restore")
 
 type PutMode = "ok" | "refuse" | "lost-after-saving" | "lost-before-saving"
@@ -35,6 +36,10 @@ class FakeServer {
   calls: string[] = []
   putMode: PutMode = "ok"
   attachmentsEnabled = true
+  /** What `/api/config` reports: older than 2024.2.0, the server doesn't store item keys. */
+  version = "2023.1.0"
+  /** The body of the last PUT, as sent. */
+  lastPut: Record<string, unknown> | null = null
   #clock = Date.parse("2026-12-10T10:00:00.000Z")
 
   tick(): string {
@@ -51,8 +56,15 @@ class FakeServer {
     if (method === "PUT" && path === base) {
       if (this.putMode === "refuse") throw new ApiError(400, "The client copy of this cipher is out of date.", null)
       if (this.putMode === "lost-before-saving") throw new TypeError("Failed to fetch")
-      const body = JSON.parse(init.body as string) as Cipher
-      this.cipher = { ...this.cipher, ...body, id, revisionDate: this.tick(), attachments: this.cipher.attachments }
+      const { attachments2, ...body } = JSON.parse(init.body as string) as Cipher & {
+        attachments2?: Record<string, { fileName: string; key: string }>
+      }
+      this.lastPut = { ...body, attachments2 }
+      // Like Vaultwarden: attachments named in `attachments2` get their key and name replaced, unknown ones are skipped.
+      const attachments = (this.cipher.attachments ?? []).map((attachment) =>
+        attachments2?.[attachment.id] ? { ...attachment, ...attachments2[attachment.id] } : attachment
+      )
+      this.cipher = { ...this.cipher, ...body, id, revisionDate: this.tick(), attachments }
       if (this.putMode === "lost-after-saving") throw new TypeError("Failed to fetch")
       return structuredClone(this.cipher)
     }
@@ -110,7 +122,12 @@ async function setup() {
     passwordHistory: null,
     attachments: [],
   }
-  vi.stubGlobal("fetch", (input: string) => Promise.resolve(server.download(input)))
+  resetItemKeySupport()
+  vi.stubGlobal("fetch", (input: string) =>
+    Promise.resolve(
+      input === "/api/config" ? new Response(JSON.stringify({ version: server.version })) : server.download(input)
+    )
+  )
 }
 
 const vault = () => ({
@@ -126,7 +143,7 @@ const vault = () => ({
 /** Edits the password as the item form would, from the item as the server has it now. */
 async function editPassword(password: string) {
   const item = await decryptCipher(structuredClone(server.cipher), userKey)
-  const original = await decryptDraft(item.encrypted, userKey)
+  const original = await decryptDraft(item.encrypted, await cipherKey(item.encrypted, userKey))
   const draft = structuredClone(original)
   draft.login.password = password
   return updateItem(item, original, draft, vault())
@@ -239,5 +256,89 @@ describe("an edit with version history", () => {
       )
     )
     expect(names).toEqual([HISTORY_FILE_NAME, "invoice.pdf"])
+  })
+})
+
+describe("an edit that gives an item its own key", () => {
+  beforeEach(setup)
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** Moves to a server that stores item keys. */
+  function upgrade() {
+    server.version = "2026.6.0"
+    resetItemKeySupport()
+  }
+
+  it("re-encrypts the item under a new key, writing the version under it before the edit", async () => {
+    await editPassword("v2")
+    const oldFile = historyFiles()[0]!.id
+    upgrade()
+    server.calls = []
+    const saved = await editPassword("v3")
+    expect(saved.history).toBe("saved")
+
+    // The same order as any edit: the new file, then the edit, then the old file goes.
+    const calls = server.calls.filter((call) => !call.startsWith("GET"))
+    expect(calls).toEqual([
+      "POST /api/ciphers/:id/attachment/v2",
+      "POST /api/ciphers/:id/attachment/:file",
+      "PUT /api/ciphers/:id",
+      "DELETE /api/ciphers/:id/attachment/:file",
+    ])
+
+    // The item now has a 64-byte key of its own under the user key, and its values are under that key.
+    expect(server.cipher.key).toBeTruthy()
+    const itemKey = await cipherKey(server.cipher, userKey)
+    const { decryptBytes, decryptString } = await import("@/lib/crypto/enc-string")
+    expect(await decryptBytes(server.cipher.key!, userKey)).toHaveLength(64)
+    expect(await decryptString(server.cipher.name, itemKey)).toBe("GitHub")
+    await expect(decryptString(server.cipher.name, userKey)).rejects.toThrow()
+    const item = await decryptCipher(structuredClone(server.cipher), userKey)
+    expect(item.login?.password).toBe("v3")
+    // The previous password, in Bitwarden's password history, moved to the item key with everything else.
+    expect(await decryptString(server.cipher.passwordHistory![1]!.password, itemKey)).toBe("v1")
+
+    // The old file was re-wrapped with the edit (and then replaced); the new one was written under the item key.
+    expect(Object.keys(server.lastPut?.attachments2 as object)).toEqual([oldFile])
+    expect(historyFiles()).toHaveLength(1)
+    expect((await loadHistory(server.cipher, itemKey)).versions.map((entry) => entry.snapshot.login?.password)).toEqual(
+      ["v2", "v1"]
+    )
+
+    // The next edit keeps the key: no new key, nothing re-wrapped.
+    const key = server.cipher.key
+    await editPassword("v4")
+    expect(server.cipher.key).toBe(key)
+    expect(server.lastPut?.attachments2).toBeUndefined()
+    expect((await loadHistory(server.cipher, itemKey)).versions.map((entry) => entry.snapshot.login?.password)).toEqual(
+      ["v3", "v2", "v1"]
+    )
+  })
+
+  it("leaves the item and its history as they were when the edit is refused", async () => {
+    await editPassword("v2")
+    const before = structuredClone(server.cipher)
+    upgrade()
+    server.putMode = "refuse"
+    await expect(editPassword("v3")).rejects.toBeInstanceOf(ConflictError)
+    expect(server.cipher).toEqual(before)
+    expect((await versions()).map((entry) => entry.snapshot.login?.password)).toEqual(["v1"])
+  })
+
+  it("still saves, without a key, an item that can't be re-encrypted faithfully", async () => {
+    server.cipher.attachments = [
+      { id: "legacy", fileName: await encryptString("scan.pdf", userKey), key: null, size: "10" },
+    ]
+    upgrade()
+    const errors = console.error
+    console.error = () => undefined
+    try {
+      const saved = await editPassword("v2")
+      expect(saved.cipher.key ?? null).toBeNull()
+    } finally {
+      console.error = errors
+    }
+    expect((await decryptCipher(structuredClone(server.cipher), userKey)).login?.password).toBe("v2")
+    expect(server.lastPut?.attachments2).toBeUndefined()
   })
 })

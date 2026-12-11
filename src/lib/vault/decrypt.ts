@@ -61,6 +61,8 @@ export interface VaultOrganization {
   evidence: OrgKeyEvidence
   /** Whether this device may encrypt for the organization: see `org-trust.ts`. */
   trust: OrgKeyTrust
+  /** The user marked the key's fingerprint phrase as compared with another member, on this device (`org-trust.ts`). */
+  compared: boolean
 }
 
 export interface VaultCollection {
@@ -305,6 +307,7 @@ export async function decryptVault(sync: SyncResponse, keys: UnlockedKeys, store
       role: typeof organization.type === "number" ? organization.type : null,
       evidence: orgEvidence,
       trust,
+      compared: pin !== null && trust.status === "trusted" && store.compared(sync.profile.id, organization.id, pin),
     }
   })
 

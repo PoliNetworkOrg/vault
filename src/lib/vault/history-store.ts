@@ -199,7 +199,10 @@ export interface PendingHistory {
 export interface PrepareHistoryOptions {
   /** The item as the server has it right now, checked against the revision being edited. */
   current: Cipher
+  /** The key that encrypts the item now: it reads the existing history files. */
   key: SymmetricKey
+  /** The key the item has once the edit lands, which the new file is written under; `key` when it doesn't change. */
+  writeKey?: SymmetricKey
   /** The item's values before the edit. */
   before: ItemSnapshot
   author: HistoryAuthor
@@ -214,6 +217,7 @@ export interface PrepareHistoryOptions {
 export async function prepareHistory({
   current,
   key,
+  writeKey = key,
   before,
   author,
   now,
@@ -236,7 +240,7 @@ export async function prepareHistory({
   if (encryptedArrayBufferLength(contents.length) > historyLimits.fileBytes) {
     throw new HistoryTooLargeError("The item's history is too large to store")
   }
-  const fileId = await uploadAttachment(current.id, HISTORY_FILE_NAME, contents, key)
+  const fileId = await uploadAttachment(current.id, HISTORY_FILE_NAME, contents, writeKey)
   return { cipherId: current.id, fileId, replaced: loaded.replaceable }
 }
 

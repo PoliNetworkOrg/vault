@@ -1,5 +1,6 @@
 import { bytesToBase64, concatBytes, utf8ToBytes } from "@/lib/crypto/encoding"
 import type { Bytes } from "@/lib/crypto/encoding"
+import { orgFingerprint } from "@/lib/crypto/fingerprint"
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { UserFacingError } from "@/lib/user-error"
 
@@ -47,13 +48,49 @@ export async function orgKeyPin(pinKey: CryptoKey, organizationId: string, orgKe
   return bytesToBase64(new Uint8Array(mac))
 }
 
-/** Where pins are kept. Pins are not secret, but they must outlive a session: localStorage. */
+/**
+ * Where pins are kept. Pins are not secret, but they must outlive a session: localStorage. A pin's record also holds
+ * whether the user compared the key's fingerprint phrase (`fingerprint.ts`) with another member on this device; any new
+ * pin (a changed key the user trusted) starts a record without that mark, so a key change asks for a new comparison.
+ */
 export interface PinStore {
   get(userId: string, organizationId: string): string | null
+  /** Stores a pin, without the comparison mark. */
   set(userId: string, organizationId: string, pin: string): void
+  /** Whether the phrase of the key with this pin was marked as compared. */
+  compared(userId: string, organizationId: string, pin: string): boolean
+  /** Marks the phrase of the pinned key as compared; false (nothing stored) when `pin` isn't the pinned one. */
+  markCompared(userId: string, organizationId: string, pin: string): boolean
 }
 
 const storageKey = (userId: string, organizationId: string) => `${STORAGE_PREFIX}:${userId}:${organizationId}`
+
+interface PinRecord {
+  pin: string
+  compared: boolean
+}
+
+/**
+ * A record is the bare pin (as written before the comparison mark existed, and for keys not compared yet), or
+ * `{"pin":…,"compared":true}`. Anything else counts as no record: the next sync pins again only if the shape checks pass.
+ */
+export function parsePinRecord(stored: string | null): PinRecord | null {
+  if (!stored) return null
+  if (!stored.startsWith("{")) return { pin: stored, compared: false }
+  try {
+    const parsed: unknown = JSON.parse(stored)
+    if (parsed !== null && typeof parsed === "object" && "pin" in parsed && typeof parsed.pin === "string") {
+      return { pin: parsed.pin, compared: "compared" in parsed && parsed.compared === true }
+    }
+  } catch (error) {
+    console.error(error)
+  }
+  return null
+}
+
+function serializePinRecord(record: PinRecord): string {
+  return record.compared ? JSON.stringify({ pin: record.pin, compared: true }) : record.pin
+}
 
 /**
  * localStorage, with an in-memory copy for browsers that refuse storage (private windows): there a pin lasts only
@@ -61,25 +98,36 @@ const storageKey = (userId: string, organizationId: string) => `${STORAGE_PREFIX
  */
 export function createPinStore(storage: () => Storage | undefined = () => globalThis.localStorage): PinStore {
   const memory = new Map<string, string>()
+  const read = (key: string): PinRecord | null => {
+    try {
+      const stored = storage()?.getItem(key)
+      if (stored) return parsePinRecord(stored)
+    } catch (error) {
+      console.error(error)
+    }
+    return parsePinRecord(memory.get(key) ?? null)
+  }
+  const write = (key: string, record: PinRecord) => {
+    const value = serializePinRecord(record)
+    memory.set(key, value)
+    try {
+      storage()?.setItem(key, value)
+    } catch (error) {
+      console.error(error)
+    }
+  }
   return {
-    get(userId, organizationId) {
-      const key = storageKey(userId, organizationId)
-      try {
-        const stored = storage()?.getItem(key)
-        if (stored) return stored
-      } catch (error) {
-        console.error(error)
-      }
-      return memory.get(key) ?? null
+    get: (userId, organizationId) => read(storageKey(userId, organizationId))?.pin ?? null,
+    set: (userId, organizationId, pin) => write(storageKey(userId, organizationId), { pin, compared: false }),
+    compared(userId, organizationId, pin) {
+      const record = read(storageKey(userId, organizationId))
+      return record !== null && record.pin === pin && record.compared
     },
-    set(userId, organizationId, pin) {
+    markCompared(userId, organizationId, pin) {
       const key = storageKey(userId, organizationId)
-      memory.set(key, pin)
-      try {
-        storage()?.setItem(key, pin)
-      } catch (error) {
-        console.error(error)
-      }
+      if (read(key)?.pin !== pin) return false
+      write(key, { pin, compared: true })
+      return true
     },
   }
 }
@@ -181,4 +229,51 @@ export async function trustOrgKey(organization: GuardedOrganization, context: Gu
   const raw = await context.unwrap(organization.encryptedKey)
   if (raw.length !== 64) throw new Error(`Expected a 64-byte key, got ${raw.length} bytes`)
   context.store.set(context.userId, organization.id, await orgKeyPin(context.pinKey, organization.id, raw))
+}
+
+/** The organization key's fingerprint phrase as this account receives the key, with the pin it belongs to. */
+export interface OrgKeyFingerprint {
+  words: string[]
+  /** The pin of the key the phrase was computed from, so a mark lands only on that key. */
+  pin: string
+}
+
+/** The phrase of the key the server gives this account now (reading only: nothing is pinned or encrypted). */
+export async function orgKeyFingerprint(
+  organization: GuardedOrganization,
+  context: GuardContext
+): Promise<OrgKeyFingerprint> {
+  if (!context.pinKey) {
+    throw new UserFacingError("This session can't verify organization keys. Lock the vault and unlock it again.")
+  }
+  const raw = await context.unwrap(organization.encryptedKey)
+  if (raw.length !== 64) throw new Error(`Expected a 64-byte key, got ${raw.length} bytes`)
+  const [words, pin] = await Promise.all([
+    orgFingerprint(raw, organization.id),
+    orgKeyPin(context.pinKey, organization.id, raw),
+  ])
+  return { words, pin }
+}
+
+/**
+ * "I've compared it": the user compared the phrase of the key with `pin` with another member and it matched. The mark
+ * goes on this device's pin record. With nothing pinned yet (an unverified key), a matching phrase is stronger
+ * evidence than the shape checks, so this deliberate act pins the key too. A key that differs from the pinned one is
+ * never trusted this way: that is the changed-key review's job.
+ */
+export async function markOrgKeyCompared(
+  organization: GuardedOrganization,
+  context: GuardContext,
+  pin: string
+): Promise<void> {
+  const current = await orgKeyFingerprint(organization, context)
+  if (current.pin !== pin) {
+    throw new UserFacingError(`${organization.name}'s key changed while you were comparing. Compare the new phrase.`)
+  }
+  const stored = context.store.get(context.userId, organization.id)
+  if (stored !== null && stored !== pin) throw new OrgKeyChangedError(organization.id, organization.name)
+  if (stored === null) context.store.set(context.userId, organization.id, pin)
+  if (!context.store.markCompared(context.userId, organization.id, pin)) {
+    throw new Error("The comparison couldn't be saved")
+  }
 }

@@ -30,6 +30,7 @@ const organization = (role: number | null, id = "org"): VaultOrganization => ({
   role,
   evidence: { verified: 1, failed: 0 },
   trust: { status: "trusted" },
+  compared: false,
 })
 
 function item(id: string, overrides: Partial<VaultItem> = {}): VaultItem {

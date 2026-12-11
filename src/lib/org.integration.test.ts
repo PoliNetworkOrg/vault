@@ -13,6 +13,7 @@ import { undoEdit } from "@/features/vault/history/undo"
 import { ApiError } from "@/lib/api/client"
 import { type Cipher, CipherType, FieldType, type SyncResponse } from "@/lib/api/types"
 import { decryptBytes, decryptString, encryptBytes, encryptString } from "@/lib/crypto/enc-string"
+import { expectSameValues } from "@/lib/testing/reencrypted"
 import { dismissAllToasts, getToasts } from "@/lib/toast"
 import { type Vault, cipherKey, decryptVault, ownerKey } from "@/lib/vault/decrypt"
 import { type ItemDraft, decryptDraft, emptyDraft } from "@/lib/vault/draft"
@@ -189,6 +190,11 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
     })
     created.push(cipher.id)
     expect(cipher.organizationId).toBe(organization(vault).id)
+    // A key of its own, wrapped under the organization key, which every value is encrypted under.
+    const orgKey = await ownerKey(cipher, vault, getKeys())
+    expect(await decryptBytes(cipher.key!, orgKey)).toHaveLength(64)
+    expect(await decryptString(cipher.name, await cipherKey(cipher, orgKey))).toBe("Created in Social")
+    await expect(decryptString(cipher.name, orgKey)).rejects.toThrow()
 
     vault = await sync()
     expect(byId(vault, cipher.id)).toMatchObject({ collectionIds: [social], broken: false, name: "Created in Social" })
@@ -342,25 +348,104 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
       ],
     })
     const after = await raw(personal.id)
-    // Every value was encrypted again, under the organization key, and opens to what it was.
+    // The item got a new key of its own, wrapped under the organization key; every value was encrypted again under
+    // it and opens to what it was.
     const orgKeyNow = await ownerKey(after, vault, getKeys())
+    expect(before.key ?? null).toBeNull()
+    expect(await decryptBytes(after.key!, orgKeyNow)).toHaveLength(64)
+    const itemKey = await cipherKey(after, orgKeyNow)
+    const { revisionDate: _r, organizationId: _o, collectionIds: _c, attachments: _a, key: _k, ...values } = before
+    expect(
+      await expectSameValues(values, userKey, after, itemKey, (path) => path.endsWith(".uriChecksum"))
+      // name, notes; username, password, totp, the URI and its copy in `login.uri`; 8 passkey values; 3 of the fields;
+      // the password history
+    ).toBe(19)
+    await expect(decryptString(after.name, orgKeyNow)).rejects.toThrow()
     const fido = after.login?.fido2Credentials as Record<string, string>[]
-    expect(await decryptString(fido[0]!.keyValue!, orgKeyNow)).toBe("private-key-material")
-    expect(await decryptString(fido[0]!.counter!, orgKeyNow)).toBe("7")
+    expect(await decryptString(fido[0]!.keyValue!, itemKey)).toBe("private-key-material")
+    expect(await decryptString(fido[0]!.counter!, itemKey)).toBe("7")
     expect(fido[0]!.creationDate).toBe("2026-01-01T00:00:00.000Z")
-    expect(await decryptString(after.passwordHistory![0]!.password, orgKeyNow)).toBe("previous")
+    expect(await decryptString(after.passwordHistory![0]!.password, itemKey)).toBe("previous")
+    // The URI's checksum is computed, so Bitwarden clients don't drop the URI of an item with a key.
+    expect(await decryptString(after.login!.uris![0]!.uriChecksum!, itemKey)).toBe(
+      node.createHash("sha256").update("https://move.example.org").digest("base64")
+    )
     expect(after.login?.futureLoginField).toEqual({ nested: [1, 2, 3] })
     expect(after.login?.uris?.[0]?.match).toBe(3)
     expect(after.fields?.[1]?.linkedId).toBe(101)
     expect(after.login?.password).not.toBe(before.login?.password)
     expect(await readAttachment(vault, after, upload.attachmentId)).toEqual(file)
 
-    // A member of the collection reads all of it, the attachment included.
+    // A member of the collection reads all of it, the attachment included, and edits it under the same key.
     await signInAs(memberEmail)
-    const memberVault = await sync()
+    let memberVault = await sync()
     expect(byId(memberVault, personal.id)).toMatchObject({ broken: false, login: { password: "current" } })
     expect(await readAttachment(memberVault, await raw(personal.id), upload.attachmentId)).toEqual(file)
-  }, 20_000)
+    expect((await editPassword(memberVault, personal.id, "edited after the move")).history).toBe("saved")
+    const edited = await raw(personal.id)
+    expect(edited.key).toBe(after.key)
+    memberVault = await sync()
+    expect(byId(memberVault, personal.id).login?.password).toBe("edited after the move")
+    expect(await readAttachment(memberVault, edited, upload.attachmentId)).toEqual(file)
+    const memberHistory = await loadItemHistory(byId(memberVault, personal.id), memberVault)
+    expect(memberHistory.versions.map((version) => version.snapshot.login?.password)).toEqual(["current"])
+
+    await signInAs(ownerEmail)
+    expect(byId(await sync(), personal.id).login?.password).toBe("edited after the move")
+  }, 30_000)
+
+  it("gives an organization's item without a key its own with the next edit, readable by the other members", async () => {
+    await signInAs(ownerEmail)
+    let vault = await sync()
+    const organizationId = organization(vault).id
+    const orgKey = await ownerKey({ organizationId }, vault, getKeys())
+    // As an older client stores it: every value under the organization key, no item key.
+    const e = (text: string) => encryptString(text, orgKey)
+    const legacy = await authedFetch<Cipher>(
+      "/api/ciphers/create",
+      json({
+        cipher: {
+          type: CipherType.Login,
+          organizationId,
+          name: await e("Organization item without a key"),
+          notes: await e("Notes"),
+          login: {
+            username: await e("shared-account"),
+            password: await e("first"),
+            totp: null,
+            uris: [{ uri: await e("https://legacy.example.org"), match: null, uriChecksum: null }],
+          },
+          favorite: false,
+          reprompt: 0,
+          folderId: null,
+          encryptedFor: vault.userId,
+        },
+        collectionIds: [collectionId(vault, "Social")],
+      })
+    )
+    created.push(legacy.id)
+    expect(legacy.key ?? null).toBeNull()
+
+    vault = await sync()
+    expect((await editPassword(vault, legacy.id, "second")).history).toBe("saved")
+    const after = await raw(legacy.id)
+    expect(await decryptBytes(after.key!, orgKey)).toHaveLength(64)
+    const itemKey = await cipherKey(after, orgKey)
+    expect(await decryptString(after.notes!, itemKey)).toBe("Notes")
+    expect(await decryptString(after.passwordHistory![0]!.password, itemKey)).toBe("first")
+    expect(after.attachments).toHaveLength(1)
+    expect(await decryptString(after.attachments![0]!.fileName!, itemKey)).toBe(HISTORY_FILE_NAME)
+
+    await signInAs(memberEmail)
+    const memberVault = await sync()
+    expect(byId(memberVault, legacy.id)).toMatchObject({
+      broken: false,
+      notes: "Notes",
+      login: { username: "shared-account", password: "second", uris: ["https://legacy.example.org"] },
+    })
+    const history = await loadItemHistory(byId(memberVault, legacy.id), memberVault)
+    expect(history.versions.map((version) => version.snapshot.login?.password)).toEqual(["first"])
+  }, 30_000)
 
   it("changes the collections of an organization's item", async () => {
     await signInAs(ownerEmail)
@@ -407,8 +492,10 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
         })
       ).rejects.toBeInstanceOf(OrgKeyChangedError)
 
-      // The tampered key opens nothing, so names come from the real vault.
+      // The tampered key opens nothing, so names come from the real vault. Instagram was seeded without an item key,
+      // so this edit would also give it one: the guard stops that too, before the revision check or any upload.
       const existing = byId(tamperedVault, byName(vault, "Instagram").id)
+      expect(existing.encrypted.key ?? null).toBeNull()
       const draft = await decryptDraft(
         existing.encrypted,
         await cipherKey(existing.encrypted, await ownerKey(existing.encrypted, vault, getKeys()))
@@ -464,12 +551,14 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
       expect(edit.history).toBe("saved")
       expect(edit.before?.login?.password).toBe("first-password")
 
-      // The history file is under the organization's key: its key and name open with the item's key, not the user's.
+      // The item has its own key, wrapped under the organization's; the history file's key and name are under it.
       const stored = await raw(cipher.id)
       expect(stored.attachments).toHaveLength(1)
       const file = stored.attachments![0]!
       const orgKey = await ownerKey(stored, vault, getKeys())
-      expect(await decryptString(file.fileName!, orgKey)).toBe(HISTORY_FILE_NAME)
+      expect(await decryptBytes(stored.key!, orgKey)).toHaveLength(64)
+      expect(await decryptString(file.fileName!, await cipherKey(stored, orgKey))).toBe(HISTORY_FILE_NAME)
+      await expect(decryptString(file.fileName!, orgKey)).rejects.toThrow()
       await expect(decryptString(file.fileName!, getKeys().userKey)).rejects.toThrow()
       const contents = JSON.parse((await readAttachment(vault, stored, file.id)).toString()) as { itemId: string }
       expect(contents.itemId).toBe(cipher.id)

@@ -2,7 +2,15 @@ import { getKeys } from "@/lib/session"
 import { UserFacingError } from "@/lib/user-error"
 
 import type { Vault, VaultOrganization } from "./decrypt"
-import { type GuardContext, type GuardedOrganization, orgKeyForWrite, pinStore, trustOrgKey } from "./org-trust"
+import {
+  type GuardContext,
+  type GuardedOrganization,
+  markOrgKeyCompared,
+  orgKeyFingerprint,
+  orgKeyForWrite,
+  pinStore,
+  trustOrgKey,
+} from "./org-trust"
 
 /** The guard's view of the signed-in account: its pin key, its private key and this device's pins. */
 function guardContext(vault: Pick<Vault, "userId">): GuardContext {
@@ -41,4 +49,14 @@ export function orgWriteKey(vault: Vault, organizationId: string) {
 /** The user confirmed the organization's current key (an unverified one, or a changed one they checked). */
 export function confirmOrgKey(vault: Vault, organizationId: string) {
   return trustOrgKey(guarded(vault, organizationId), guardContext(vault))
+}
+
+/** The fingerprint phrase of the organization's current key, to compare with other members (`fingerprint.ts`). */
+export function orgFingerprintPhrase(vault: Vault, organizationId: string) {
+  return orgKeyFingerprint(guarded(vault, organizationId), guardContext(vault))
+}
+
+/** The user compared the phrase of the key with `pin` and it matched: marked on this device's pin record. */
+export function markOrgCompared(vault: Vault, organizationId: string, pin: string) {
+  return markOrgKeyCompared(guarded(vault, organizationId), guardContext(vault), pin)
 }

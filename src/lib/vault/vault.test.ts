@@ -102,6 +102,12 @@ function memoryStore(): PinStore & { entries: Map<string, string> } {
     entries,
     get: (userId, organizationId) => entries.get(`${userId}:${organizationId}`) ?? null,
     set: (userId, organizationId, pin) => void entries.set(`${userId}:${organizationId}`, pin),
+    compared: (userId, organizationId, pin) => entries.get(`${userId}:${organizationId}:compared`) === pin,
+    markCompared: (userId, organizationId, pin) => {
+      if (entries.get(`${userId}:${organizationId}`) !== pin) return false
+      entries.set(`${userId}:${organizationId}:compared`, pin)
+      return true
+    },
   }
 }
 
