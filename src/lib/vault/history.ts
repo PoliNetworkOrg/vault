@@ -18,7 +18,8 @@ export type { ItemSnapshot, SnapshotField } from "./snapshot"
 
 export { HISTORY_FILE_NAME } from "./history-file-name"
 export const HISTORY_FORMAT = "pnvault.version-history"
-export const HISTORY_FORMAT_VERSION = 1
+/** 2: websites record whether their checksum verified (`uriVerified`). Version 1 files are still read. */
+export const HISTORY_FORMAT_VERSION = 2
 
 /** Retention: at most this many versions… */
 export const MAX_VERSIONS = 30
@@ -122,12 +123,12 @@ function array(value: unknown, limit: number, what: string): unknown[] {
 }
 
 const cardKeys = ["cardholderName", "brand", "number", "expMonth", "expYear", "code"] as const
-const loginKeys = ["username", "password", "totp", "uris"] as const
+const loginKeys = ["username", "password", "totp", "uris", "uriVerified"] as const
 const snapshotKeys = ["type", "name", "notes", "reprompt", "folderId", "login", "card", "identity", "fields"] as const
 const fieldTypes = new Set<number>(Object.values(FieldType))
 const cipherTypes = new Set<number>(Object.values(CipherType))
 
-function parseSnapshot(value: unknown): ItemSnapshot {
+function parseSnapshot(value: unknown, formatVersion: number): ItemSnapshot {
   const raw = object(value, "snapshot")
   exactKeys(raw, snapshotKeys, "snapshot")
   const type = raw.type
@@ -136,12 +137,20 @@ function parseSnapshot(value: unknown): ItemSnapshot {
   let login: ItemSnapshot["login"] = null
   if (raw.login !== null) {
     const entry = object(raw.login, "login")
-    exactKeys(entry, loginKeys, "login")
+    exactKeys(entry, formatVersion === 1 ? loginKeys.filter((key) => key !== "uriVerified") : loginKeys, "login")
+    const uris = array(entry.uris, historyLimits.uris, "login uris").map((uri) => string(uri, "uri"))
+    // Version 1 didn't record checksums: none of its websites counts as verified.
+    const uriVerified =
+      formatVersion === 1
+        ? uris.map(() => false)
+        : array(entry.uriVerified, historyLimits.uris, "login uri checks").map((check) => boolean(check, "uri check"))
+    if (uriVerified.length !== uris.length) fail("login uri checks")
     login = {
       username: string(entry.username, "login username"),
       password: string(entry.password, "login password"),
       totp: string(entry.totp, "login totp"),
-      uris: array(entry.uris, historyLimits.uris, "login uris").map((uri) => string(uri, "uri")),
+      uris,
+      uriVerified,
     }
   }
 
@@ -186,7 +195,7 @@ function parseSnapshot(value: unknown): ItemSnapshot {
   }
 }
 
-function parseVersion(value: unknown): HistoryVersion {
+function parseVersion(value: unknown, formatVersion: number): HistoryVersion {
   const raw = object(value, "version")
   exactKeys(raw, ["id", "revisionDate", "replacedAt", "author", "snapshot"], "version")
   const author = object(raw.author, "author")
@@ -198,13 +207,13 @@ function parseVersion(value: unknown): HistoryVersion {
     revisionDate: date(raw.revisionDate, "revision date"),
     replacedAt: date(raw.replacedAt, "date"),
     author: { id: id(author.id, "author id"), email },
-    snapshot: parseSnapshot(raw.snapshot),
+    snapshot: parseSnapshot(raw.snapshot, formatVersion),
   }
 }
 
 /**
- * Parses a decrypted history file. Throws `HistoryFormatError` for anything that isn't exactly a version 1 file of
- * this item, and `NewerHistoryError` for a file written by a newer client.
+ * Parses a decrypted history file. Throws `HistoryFormatError` for anything that isn't exactly a version 1 or 2 file
+ * of this item, and `NewerHistoryError` for a file written by a newer client.
  */
 export function parseHistoryFile(text: string, itemId: string): HistoryVersion[] {
   if (text.length > historyLimits.fileBytes) fail("too large")
@@ -218,10 +227,13 @@ export function parseHistoryFile(text: string, itemId: string): HistoryVersion[]
   if (raw.format !== HISTORY_FORMAT) fail("format")
   if (typeof raw.version !== "number" || !Number.isInteger(raw.version)) fail("version")
   if (raw.version > HISTORY_FORMAT_VERSION) throw new NewerHistoryError("History file from a newer client")
-  if (raw.version !== HISTORY_FORMAT_VERSION) fail("version")
+  if (raw.version !== 1 && raw.version !== HISTORY_FORMAT_VERSION) fail("version")
+  const formatVersion = raw.version
   exactKeys(raw, ["format", "version", "itemId", "versions"], "file")
   if (raw.itemId !== itemId) fail("belongs to another item")
-  const versions = array(raw.versions, historyLimits.versions, "versions").map(parseVersion)
+  const versions = array(raw.versions, historyLimits.versions, "versions").map((version) =>
+    parseVersion(version, formatVersion)
+  )
   if (new Set(versions.map((version) => version.id)).size !== versions.length) fail("duplicate versions")
   return versions
 }
@@ -424,7 +436,9 @@ export function applySnapshot(
     if (wants("login.username")) draft.login.username = version.login.username
     if (wants("login.password")) draft.login.password = version.login.password
     if (wants("login.totp")) draft.login.totp = version.login.totp
-    if (wants("login.uris")) draft.login.uris = restoreUris(current.login.uris, version.login.uris)
+    if (wants("login.uris")) {
+      draft.login.uris = restoreUris(current.login.uris, version.login.uris, version.login.uriVerified)
+    }
   }
   if (version.card) {
     for (const key of cardKeys) if (wants(`card.${key}`)) draft.card[key] = version.card[key]
@@ -438,11 +452,20 @@ export function applySnapshot(
   return draft
 }
 
-function restoreUris(current: UriDraft[], values: string[]): UriDraft[] {
+/**
+ * Websites of a version, lined up with the item's current ones. One the item still has keeps its entry as it is,
+ * checksum or not. One it no longer has is written again, with a fresh checksum only when the version recorded it as
+ * verified or the item has it verified now: otherwise it may be a value the server moved there, and restoring it
+ * must not vouch for it (the AGENTS.md checksum rule).
+ */
+function restoreUris(current: UriDraft[], values: string[], verified: boolean[]): UriDraft[] {
   const unused = [...current]
-  return values.map((value) => {
+  return values.map((value, position) => {
     const index = unused.findIndex((entry) => entry.value === value)
-    if (index === -1) return { id: draftId(), value, source: null }
+    if (index === -1) {
+      const vouched = verified[position] === true || current.some((entry) => entry.value === value && entry.verified)
+      return { id: draftId(), value, source: null, ...(!vouched && { unvouched: true as const }) }
+    }
     const [entry] = unused.splice(index, 1)
     return { ...entry!, value }
   })

@@ -213,8 +213,11 @@ export function UriList({
             error={errors[`login.uris.${entry.id}`]}
             onChange={(event) =>
               onChange(
-                uris.map((candidate) =>
-                  candidate.id === entry.id ? { ...candidate, value: event.target.value } : candidate
+                // A value the user types is theirs: it gets a checksum on save, even in a restored entry.
+                uris.map(({ unvouched, ...candidate }) =>
+                  candidate.id === entry.id
+                    ? { ...candidate, value: event.target.value }
+                    : { ...candidate, ...(unvouched && { unvouched }) }
                 )
               )
             }

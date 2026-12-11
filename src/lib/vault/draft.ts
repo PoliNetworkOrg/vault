@@ -33,6 +33,13 @@ export interface UriDraft {
   value: string
   /** Index in the encrypted item's `login.uris`, or null for a new entry. */
   source: number | null
+  /** The stored entry's checksum verified under the item's key (`uri-checksum.ts`). Set from the encrypted item only. */
+  verified?: boolean
+  /**
+   * Restored from a version in which it had no valid checksum (`applySnapshot`): saved without one, so a value the
+   * server may have moved there is never vouched for. Typing in the entry clears it.
+   */
+  unvouched?: true
 }
 
 export interface FieldDraft {
@@ -111,7 +118,9 @@ export async function decryptDraft(cipher: Cipher, key: SymmetricKey): Promise<I
     Promise.all(
       (login?.uris ?? []).map(async (entry, source): Promise<UriDraft | null> => {
         const { uri, integrity } = await decryptUri(entry, key)
-        return integrity === "invalid" ? null : { id: draftId(), value: uri ?? "", source }
+        return integrity === "invalid"
+          ? null
+          : { id: draftId(), value: uri ?? "", source, verified: integrity === "verified" }
       })
     ).then((entries) => entries.filter((entry): entry is UriDraft => entry !== null)),
     Promise.all([

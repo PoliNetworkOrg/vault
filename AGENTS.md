@@ -39,7 +39,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   checksum is invalid is dropped from the view and the draft; one without a checksum is shown but never sent. Every
   website the user types gets a fresh checksum, and an unchanged website keeps its stored entry: never compute a
   checksum for a value the user didn't type, which would vouch for a moved one. That holds for a change of key too
-  (moves, migrating edits: see item keys below).
+  (moves, migrating edits: see item keys below), and for restores and Undo: a version records which of its websites
+  verified (`uriVerified`, history format 2; a version 1 file reads as none verified), and a website the item no
+  longer has comes back with a checksum only if it verified in the version or verifies in the item now, otherwise
+  without one (`restoreUris`, `unvouched`).
 - **Verify before decrypting.** Type 2 EncStrings are MAC-checked before decryption; unauthenticated type 0 values are
   refused under any key with a MAC key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
   (KDF settings come from the server before sign-in). Every key is 64 bytes, the user key included: a type 0 protected

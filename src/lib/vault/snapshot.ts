@@ -21,11 +21,23 @@ export interface ItemSnapshot {
   reprompt: boolean
   /** Folders are per account: shown and restored only when the folder is one of the viewer's own. */
   folderId: string | null
-  login: { username: string; password: string; totp: string; uris: string[] } | null
+  login: {
+    username: string
+    password: string
+    totp: string
+    uris: string[]
+    /**
+     * Beside `uris`, one per website: its checksum verified when the version was recorded. Only those get a checksum
+     * again when restored (`applySnapshot`). Versions of history format 1 have none, and read as all unverified.
+     */
+    uriVerified: boolean[]
+  } | null
   card: CardDraft | null
   identity: Record<IdentityField, string> | null
   fields: SnapshotField[]
 }
+
+const websites = (draft: ItemDraft) => draft.login.uris.filter((uri) => uri.value.trim() !== "")
 
 export function snapshotFromDraft(draft: ItemDraft): ItemSnapshot {
   return {
@@ -40,7 +52,8 @@ export function snapshotFromDraft(draft: ItemDraft): ItemSnapshot {
             username: draft.login.username,
             password: draft.login.password,
             totp: draft.login.totp,
-            uris: draft.login.uris.map((uri) => uri.value).filter((uri) => uri.trim() !== ""),
+            uris: websites(draft).map((uri) => uri.value),
+            uriVerified: websites(draft).map((uri) => uri.verified === true),
           }
         : null,
     card: draft.type === CipherType.Card ? { ...draft.card } : null,

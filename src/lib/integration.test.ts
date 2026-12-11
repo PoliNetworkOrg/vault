@@ -445,7 +445,7 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
         expect(mac.equals(bytes.subarray(17, 49))).toBe(true)
         const decipher = nodeCrypto.createDecipheriv("aes-256-cbc", keyBytes.subarray(0, 32), bytes.subarray(1, 17))
         const json = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(49)), decipher.final()]).toString("utf8"))
-        expect(json).toMatchObject({ format: "pnvault.version-history", version: 1, itemId: cipher.id })
+        expect(json).toMatchObject({ format: "pnvault.version-history", version: 2, itemId: cipher.id })
       })
 
       /** An attachment's file, decrypted with Node the way a Bitwarden client does, its key opened with `itemKey`. */

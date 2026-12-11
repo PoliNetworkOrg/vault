@@ -183,8 +183,9 @@ export async function buildCipherRequest({
         ...(source ?? { match: null }),
         uri: await encryptString(uri, key),
         // Checked against the decrypted URI on every decrypt (`uri-checksum.ts`): a URI whose checksum doesn't match
-        // is dropped, and only a matching one is sent to the icon service. It must follow every change of the URI.
-        uriChecksum: await encryptString(await sha256Base64(uri), key),
+        // is dropped, and only a matching one is sent to the icon service. It must follow every change of the URI,
+        // except a restored one the version didn't vouch for (`restoreUris`): that one goes back without a checksum.
+        uriChecksum: entry.unvouched ? null : await encryptString(await sha256Base64(uri), key),
       })
     }
 

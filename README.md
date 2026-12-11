@@ -104,7 +104,9 @@ What this client can bring back, and what it can't:
   It keeps up to 30 versions, drops those older than 180 days, and always keeps the 5 most recent. Changes made in other
   apps (the stock web vault, the browser extension, the mobile apps) aren't recorded, and the author of a version is
   whoever the editing client says it is. Restoring a version is itself an edit, so it can be undone too. An item
-  moved into an organization keeps its versions.
+  moved into an organization keeps its versions. A version records which websites had a valid checksum (format 2); a
+  restored website gets a checksum again only if it had one then or has one now, so a restore never vouches for a
+  value a server moved into a website. Files of format 1 are still read, as if no website had been checked.
 - **Items deleted forever** are erased from the server with their attachments, history included. Only a backup of the
   server's database (and its attachments folder) can bring them back.
 

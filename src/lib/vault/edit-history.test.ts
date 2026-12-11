@@ -423,6 +423,30 @@ describe("an edit that gives an item its own key", () => {
     expect((await decryptCipher(structuredClone(server.cipher), userKey)).login?.password).toBe("v2")
   })
 
+  it("restores a website the server moved there without vouching for it, and a verified one with a checksum (A-05)", async () => {
+    await withMovedWebsite()
+    // The user removes both websites and changes the password: the version before records them, one verified.
+    const item = await decryptCipher(structuredClone(server.cipher), userKey)
+    const original = await decryptDraft(item.encrypted, await cipherKey(item.encrypted, userKey))
+    const draft = structuredClone(original)
+    draft.login.uris = []
+    draft.login.password = "v2"
+    await updateItem(item, original, draft, vault())
+    const edited = await decryptCipher(structuredClone(server.cipher), userKey)
+    const [before] = (await loadItemHistory(edited, vault())).versions
+    expect(before?.snapshot.login).toMatchObject({ uris: ["https://github.com", "v1"], uriVerified: [true, false] })
+
+    // Restoring the version brings both back: only the verified one gets a checksum again.
+    await restoreVersion(edited, vault(), before!.snapshot)
+    const restored = await decryptCipher(structuredClone(server.cipher), userKey)
+    expect(restored.login?.password).toBe("v1")
+    const websites = await Promise.all((server.cipher.login?.uris ?? []).map((entry) => decryptUri(entry, userKey)))
+    expect(websites).toEqual([
+      { uri: "https://github.com", integrity: "verified" },
+      { uri: "v1", integrity: "unchecked" },
+    ])
+  })
+
   it("still saves, without a key, an item that can't be re-encrypted faithfully", async () => {
     server.cipher.attachments = [
       { id: "legacy", fileName: await encryptString("scan.pdf", userKey), key: null, size: "10" },

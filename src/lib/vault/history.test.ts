@@ -5,6 +5,7 @@ import { CipherType, FieldType } from "@/lib/api/types"
 import { type ItemDraft, draftId, emptyDraft } from "./draft"
 import {
   HISTORY_FORMAT,
+  HISTORY_FORMAT_VERSION,
   type HistoryVersion,
   HistoryFormatError,
   MAX_VERSIONS,
@@ -56,7 +57,7 @@ function version(daysAgo: number, overrides: Partial<HistoryVersion> = {}): Hist
 }
 
 const file = (versions: unknown[], extra: Record<string, unknown> = {}) =>
-  JSON.stringify({ format: HISTORY_FORMAT, version: 1, itemId: ITEM, versions, ...extra })
+  JSON.stringify({ format: HISTORY_FORMAT, version: HISTORY_FORMAT_VERSION, itemId: ITEM, versions, ...extra })
 
 describe("history file", () => {
   it("round-trips", () => {
@@ -92,7 +93,34 @@ describe("history file", () => {
   })
 
   it("leaves a newer format alone", () => {
-    expect(() => parseHistoryFile(file([], { version: 2, somethingNew: true }), ITEM)).toThrow(NewerHistoryError)
+    expect(() => parseHistoryFile(file([], { version: 3, somethingNew: true }), ITEM)).toThrow(NewerHistoryError)
+  })
+
+  it("records which websites were verified, and reads a version 1 file as none verified (A-05)", () => {
+    const draft = login()
+    draft.login.uris[0]!.verified = true
+    const recorded = version(1, { snapshot: snapshotFromDraft(draft) })
+    expect(recorded.snapshot.login?.uriVerified).toEqual([true, false])
+    expect(parseHistoryFile(serializeHistoryFile(ITEM, [recorded]), ITEM)[0]?.snapshot.login?.uriVerified).toEqual([
+      true,
+      false,
+    ])
+
+    // Version 1 had no checks: the same file, read as version 1, vouches for nothing.
+    const { uriVerified: _, ...oldLogin } = recorded.snapshot.login!
+    const old = { ...recorded, snapshot: { ...recorded.snapshot, login: oldLogin } }
+    const [read] = parseHistoryFile(file([old], { version: 1 }), ITEM)
+    expect(read?.snapshot.login?.uriVerified).toEqual([false, false])
+    // Each version reads only its own shape.
+    expect(() => parseHistoryFile(file([recorded], { version: 1 }), ITEM)).toThrow(HistoryFormatError)
+    expect(() => parseHistoryFile(file([old]), ITEM)).toThrow(HistoryFormatError)
+    for (const uriVerified of [[true], [true, "yes"], [true, false, true]]) {
+      const bad = {
+        ...recorded,
+        snapshot: { ...recorded.snapshot, login: { ...recorded.snapshot.login, uriVerified } },
+      }
+      expect(() => parseHistoryFile(file([bad]), ITEM)).toThrow(HistoryFormatError)
+    }
   })
 })
 
@@ -180,6 +208,31 @@ describe("snapshots, differences and restoring", () => {
       ["PIN", 0],
       ["Linked", 1],
     ])
+  })
+
+  it("vouches again only for websites verified in the version or in the item now (A-05)", () => {
+    const before = login()
+    before.login.uris = [
+      { id: draftId(), value: "https://github.com", source: 0, verified: true },
+      // A value the server may have moved here: shown, never checked.
+      { id: draftId(), value: "moved", source: 1, verified: false },
+      { id: draftId(), value: "https://example.org", source: 2, verified: false },
+    ]
+    const current = structuredClone(before)
+    current.login.uris = [{ id: draftId(), value: "https://example.org", source: 0, verified: true }]
+    const restored = applySnapshot(current, snapshotFromDraft(before), "login.uris", { folderIds: new Set() })
+    expect(restored.login.uris.map(({ value, source, unvouched }) => [value, source, unvouched ?? false])).toEqual([
+      ["https://github.com", null, false],
+      ["moved", null, true],
+      // Still in the item, and verified there: its entry stays as it is.
+      ["https://example.org", 0, false],
+    ])
+
+    // A version 1 snapshot (nothing recorded) vouches for none of the websites it brings back.
+    const old = snapshotFromDraft(before)
+    old.login!.uriVerified = old.login!.uris.map(() => false)
+    const fromOld = applySnapshot(current, old, "all", { folderIds: new Set() })
+    expect(fromOld.login.uris.map((uri) => uri.unvouched ?? false)).toEqual([true, true, false])
   })
 
   it("restores one value and nothing else", () => {
