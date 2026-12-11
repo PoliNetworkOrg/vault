@@ -1,31 +1,50 @@
+import { decryptString, encryptString } from "@/lib/crypto/enc-string"
 import { bytesToBase64, concatBytes, utf8ToBytes } from "@/lib/crypto/encoding"
 import type { Bytes } from "@/lib/crypto/encoding"
 import { orgFingerprint } from "@/lib/crypto/fingerprint"
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { UserFacingError } from "@/lib/user-error"
 
+import {
+  type OrgRecord,
+  type TrustBook,
+  type TrustStore,
+  type WriteConfirmation,
+  emptyRecord,
+  migrateLegacy,
+  trustNamespace,
+} from "./org-trust-store"
+
 /**
  * The guardrail in front of every write that encrypts under an organization key.
  *
  * The threat: Vaultwarden knows each account's public key, so a compromised server (or database) can wrap a key of
- * its own choosing to the account and present it as the organization's key. Everything this client then encrypts
- * "for the organization" would be readable by the attacker. Reading is not the problem (data encrypted under the
- * real key just fails to decrypt); writing is. So before encrypting under an organization key:
+ * its own choosing to the account and present it as the organization's key, or invent an organization outright.
+ * Everything this client then encrypts "for the organization" would be readable by the attacker. Reading is not the
+ * problem (data encrypted under the real key just fails to decrypt); writing is. So before encrypting under an
+ * organization key:
  *
  * 1. **Shape checks.** The key is 64 bytes and opens the organization's existing data: collection names and items
  *    decrypt and MAC-verify. A swapped key can't open data encrypted under the real one. A key that opens nothing,
- *    or fails on anything, is "unverified": writing needs an explicit confirmation.
- * 2. **Trust on first use, per device.** `HMAC-SHA256(pinKey, orgId ‖ orgKey)` is kept in localStorage per account
- *    and organization, with `pinKey` derived from the user key (HKDF, info string of its own). It reveals nothing
- *    about the key and the server can't compute it without the user key. Every sync recomputes it: a different key
- *    blocks all writes to the organization until the user deliberately trusts the new one.
- *
- * The first sighting pins silently only when the shape checks pass, and it happens before this device has written
- * anything into the organization, so whatever verified was not encrypted by this device under that key.
+ *    or fails on anything, is "unverified". The checks prove nothing about an organization the server invented, or
+ *    whose real data it hides: it encrypts that data itself.
+ * 2. **Pins, per device.** `HMAC-SHA256(pinKey, orgId ‖ orgKey)` is kept per organization in this account's records
+ *    (`org-trust-store.ts`, under a namespace derived from the user key), with `pinKey` derived from the user key
+ *    (HKDF, info string of its own). It reveals nothing about the key and the server can't compute it. Every sync
+ *    recomputes it: a different key blocks all writes to the organization until the user deliberately trusts it. A
+ *    first sighting whose shape checks pass is pinned on reading, so a later swap shows as a change; that pin alone
+ *    never allows a write.
+ * 3. **The first write asks.** The first write from this device to an organization (create, move in, edit,
+ *    collection change, restore, Undo) waits for the user: a confirmation that names the organization and shows its
+ *    key's fingerprint phrase (`fingerprint.ts`), to compare with another member. "I've compared it" or "Save without
+ *    comparing" both pin the key and record which one it was; nothing is pinned for writing without asking.
+ * 4. **Organizations that come and go.** The device remembers which organizations it has seen. A new one on a device
+ *    that knew others is announced; one with the same name as an organization the device already knew is suspect
+ *    and blocked for writing until the user reviews it; one that disappears from the sync is announced. Reading is
+ *    never blocked.
  */
 
 const PIN_INFO = "PoliNetwork Vault organization key pin v1"
-const STORAGE_PREFIX = "org-key-pin"
 
 /** The pin key: HKDF-SHA256 over the raw user key (empty salt, an info string of its own). Never leaves memory. */
 export async function derivePinKey(userKey: Bytes): Promise<CryptoKey> {
@@ -48,92 +67,6 @@ export async function orgKeyPin(pinKey: CryptoKey, organizationId: string, orgKe
   return bytesToBase64(new Uint8Array(mac))
 }
 
-/**
- * Where pins are kept. Pins are not secret, but they must outlive a session: localStorage. A pin's record also holds
- * whether the user compared the key's fingerprint phrase (`fingerprint.ts`) with another member on this device; any new
- * pin (a changed key the user trusted) starts a record without that mark, so a key change asks for a new comparison.
- */
-export interface PinStore {
-  get(userId: string, organizationId: string): string | null
-  /** Stores a pin, without the comparison mark. */
-  set(userId: string, organizationId: string, pin: string): void
-  /** Whether the phrase of the key with this pin was marked as compared. */
-  compared(userId: string, organizationId: string, pin: string): boolean
-  /** Marks the phrase of the pinned key as compared; false (nothing stored) when `pin` isn't the pinned one. */
-  markCompared(userId: string, organizationId: string, pin: string): boolean
-}
-
-const storageKey = (userId: string, organizationId: string) => `${STORAGE_PREFIX}:${userId}:${organizationId}`
-
-interface PinRecord {
-  pin: string
-  compared: boolean
-}
-
-/**
- * A record is the bare pin (as written before the comparison mark existed, and for keys not compared yet), or
- * `{"pin":…,"compared":true}`. Anything else counts as no record: the next sync pins again only if the shape checks pass.
- */
-export function parsePinRecord(stored: string | null): PinRecord | null {
-  if (!stored) return null
-  if (!stored.startsWith("{")) return { pin: stored, compared: false }
-  try {
-    const parsed: unknown = JSON.parse(stored)
-    if (parsed !== null && typeof parsed === "object" && "pin" in parsed && typeof parsed.pin === "string") {
-      return { pin: parsed.pin, compared: "compared" in parsed && parsed.compared === true }
-    }
-  } catch (error) {
-    console.error(error)
-  }
-  return null
-}
-
-function serializePinRecord(record: PinRecord): string {
-  return record.compared ? JSON.stringify({ pin: record.pin, compared: true }) : record.pin
-}
-
-/**
- * localStorage, with an in-memory copy for browsers that refuse storage (private windows): there a pin lasts only
- * until the tab closes, and the shape checks are all that protect the next session.
- */
-export function createPinStore(storage: () => Storage | undefined = () => globalThis.localStorage): PinStore {
-  const memory = new Map<string, string>()
-  const read = (key: string): PinRecord | null => {
-    try {
-      const stored = storage()?.getItem(key)
-      if (stored) return parsePinRecord(stored)
-    } catch (error) {
-      console.error(error)
-    }
-    return parsePinRecord(memory.get(key) ?? null)
-  }
-  const write = (key: string, record: PinRecord) => {
-    const value = serializePinRecord(record)
-    memory.set(key, value)
-    try {
-      storage()?.setItem(key, value)
-    } catch (error) {
-      console.error(error)
-    }
-  }
-  return {
-    get: (userId, organizationId) => read(storageKey(userId, organizationId))?.pin ?? null,
-    set: (userId, organizationId, pin) => write(storageKey(userId, organizationId), { pin, compared: false }),
-    compared(userId, organizationId, pin) {
-      const record = read(storageKey(userId, organizationId))
-      return record !== null && record.pin === pin && record.compared
-    },
-    markCompared(userId, organizationId, pin) {
-      const key = storageKey(userId, organizationId)
-      if (read(key)?.pin !== pin) return false
-      write(key, { pin, compared: true })
-      return true
-    },
-  }
-}
-
-export const pinStore = createPinStore()
-
 /** What the organization's existing data says about the key: how many values it opened, and how many it couldn't. */
 export interface OrgKeyEvidence {
   verified: number
@@ -141,9 +74,9 @@ export interface OrgKeyEvidence {
 }
 
 export type OrgKeyTrust =
-  /** The pin matches, or this is the first sighting and the shape checks passed (pinned now). */
+  /** The pin matches, or this is the first sighting and the shape checks passed (pinned now, for reading). */
   | { status: "trusted" }
-  /** Nothing is pinned and the shape checks didn't pass: writing needs an explicit confirmation. */
+  /** Nothing is pinned and the shape checks didn't pass. */
   | { status: "unverified"; reason: "no-data" | "failed" }
   /** The key differs from the pinned one: every write to the organization is blocked until the user trusts it. */
   | { status: "changed" }
@@ -162,6 +95,173 @@ export function assessOrgKey(pin: string | null, stored: string | null, evidence
   return { status: "unverified", reason: evidence.failed > 0 ? "failed" : "no-data" }
 }
 
+/** Names compared for look-alikes: Unicode-normalized, spaces collapsed, case ignored. */
+export function normalizeName(name: string): string {
+  return name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase()
+}
+
+/** An organization in the sync, as the guardrail sees it. */
+export interface ObservedOrganization {
+  id: string
+  name: string
+  /** Its key's pin, or null when the key couldn't be opened. */
+  pin: string | null
+  evidence: OrgKeyEvidence
+}
+
+/** What this device knows about an organization of the sync. */
+export interface OrgObservation {
+  trust: OrgKeyTrust
+  /** How the user confirmed writing with the current key on this device, or null (the first write will ask). */
+  confirmed: WriteConfirmation | null
+  /** It appeared on a device that already knew other organizations, and the user hasn't acknowledged it yet. */
+  isNew: boolean
+  /** It appeared with the name of an organization this device already knew. Writes are blocked until reviewed. */
+  lookalike: boolean
+}
+
+/** An organization this device knew that the latest sync no longer has, until the user acknowledges it. */
+export interface DepartedOrganization {
+  id: string
+  /** Its last known name; null when the device never learned it. */
+  name: string | null
+}
+
+export interface Observation {
+  book: TrustBook
+  organizations: Map<string, OrgObservation>
+  departed: DepartedOrganization[]
+  /** Organizations whose stored name must be written (new, or renamed). */
+  renamed: string[]
+}
+
+/**
+ * One sync's effect on the account's records, without storage or crypto: `names` are the stored names, decrypted.
+ * An empty book is a first sighting of everything (a new device, or storage that was cleared): nothing is announced
+ * then, and the first write to each organization still asks.
+ */
+export function observe(
+  book: TrustBook | null,
+  names: ReadonlyMap<string, string | null>,
+  current: readonly ObservedOrganization[]
+): Observation {
+  const before = book?.orgs ?? {}
+  const firstSight = Object.keys(before).length === 0
+  const orgs: Record<string, OrgRecord> = {}
+  for (const [id, record] of Object.entries(before)) orgs[id] = { ...record }
+  const present = new Set(current.map((organization) => organization.id))
+  const organizations = new Map<string, OrgObservation>()
+  const renamed: string[] = []
+
+  for (const organization of current) {
+    let record = orgs[organization.id]
+    if (!record) {
+      const normalized = normalizeName(organization.name)
+      const lookalike =
+        !firstSight &&
+        Object.keys(before).some((id) => {
+          const known = names.get(id)
+          return id !== organization.id && typeof known === "string" && normalizeName(known) === normalized
+        })
+      record = { ...emptyRecord(), seen: firstSight ? "known" : "new", lookalike }
+    } else if (record.seen === "gone" || record.seen === "left") {
+      record.seen = "known"
+    }
+    const trust = assessOrgKey(organization.pin, record.pin, organization.evidence)
+    // Pinned on reading so a later swap shows as a change; writing still asks first (`confirmed` stays null).
+    if (organization.pin !== null && record.pin === null && trust.status === "trusted") record.pin = organization.pin
+    if (names.get(organization.id) !== organization.name) renamed.push(organization.id)
+    orgs[organization.id] = record
+    organizations.set(organization.id, {
+      trust,
+      confirmed: trust.status === "trusted" && record.pin === organization.pin ? record.confirmed : null,
+      isNew: record.seen === "new",
+      lookalike: record.lookalike,
+    })
+  }
+
+  const departed: DepartedOrganization[] = []
+  for (const [id, record] of Object.entries(orgs)) {
+    if (present.has(id)) continue
+    if (record.seen === "known" || record.seen === "new") record.seen = "gone"
+    if (record.seen === "gone") departed.push({ id, name: names.get(id) ?? null })
+  }
+  return { book: { orgs }, organizations, departed, renamed }
+}
+
+/**
+ * Records one sync's organizations for this account (`observe`) and returns what the device knows about them. The
+ * names are decrypted and encrypted first; the book is then read, changed and written in one step, so a confirmation
+ * recorded meanwhile (another tab, a write) isn't lost.
+ */
+export async function observeOrganizations(
+  store: TrustStore,
+  keys: { pinKey: CryptoKey; userKey: SymmetricKey },
+  /** The user id of the sync, only to find pins of the old layout (`migrateLegacy`). */
+  legacyUserId: string,
+  current: readonly ObservedOrganization[]
+): Promise<{ organizations: Map<string, OrgObservation>; departed: DepartedOrganization[] }> {
+  const namespace = await trustNamespace(keys.pinKey)
+  migrateLegacy(store, namespace, legacyUserId, new Set(current.map((organization) => organization.id)))
+
+  const names = new Map<string, string | null>()
+  await Promise.all(
+    Object.entries(store.load(namespace)?.orgs ?? {}).map(async ([id, record]) => {
+      if (!record.name) return
+      names.set(
+        id,
+        await decryptString(record.name, keys.userKey).catch((error: unknown) => {
+          console.error(error)
+          return null
+        })
+      )
+    })
+  )
+  const sealed = new Map<string, string>()
+  await Promise.all(
+    current
+      .filter((organization) => names.get(organization.id) !== organization.name)
+      .map(async (organization) => sealed.set(organization.id, await encryptString(organization.name, keys.userKey)))
+  )
+
+  const result = observe(store.load(namespace), names, current)
+  for (const id of result.renamed) {
+    const record = result.book.orgs[id]
+    const name = sealed.get(id)
+    if (record && name) record.name = name
+  }
+  store.save(namespace, result.book)
+  return { organizations: result.organizations, departed: result.departed }
+}
+
+/** What a write to an organization may do with the key it is given now. */
+export type WriteGate =
+  | { kind: "allow" }
+  /** The key differs from the pinned one. */
+  | { kind: "changed" }
+  /** The organization imitates one this device knew; the user must review it first. */
+  | { kind: "lookalike" }
+  /** The first write with this key on this device: the user must confirm, with the phrase in front of them. */
+  | { kind: "confirm"; unverified: "no-data" | "failed" | null }
+
+/** The first-write gate's decision, from the organization's record and the pin of the key given now. */
+export function writeGate(record: OrgRecord | undefined, pin: string, evidence: OrgKeyEvidence): WriteGate {
+  if (record?.pin && record.pin !== pin) return { kind: "changed" }
+  if (record?.lookalike) return { kind: "lookalike" }
+  if (record?.pin === pin && record.confirmed) return { kind: "allow" }
+  if (!record?.pin && !shapeChecksPass(evidence)) {
+    return { kind: "confirm", unverified: evidence.failed > 0 ? "failed" : "no-data" }
+  }
+  return { kind: "confirm", unverified: null }
+}
+
+/** The record after the user confirmed writing with the key `pin`. A comparison already made is never downgraded. */
+export function confirmWrite(record: OrgRecord | undefined, pin: string, answer: WriteConfirmation): OrgRecord {
+  const base = record ?? emptyRecord()
+  const keep = base.pin === pin && base.confirmed === "compared"
+  return { ...base, pin, confirmed: keep ? "compared" : answer }
+}
+
 /** The organization's key changed since this device pinned it. Writes are refused until the user trusts it. */
 export class OrgKeyChangedError extends UserFacingError {
   readonly organizationId: string
@@ -171,13 +271,40 @@ export class OrgKeyChangedError extends UserFacingError {
   }
 }
 
-/** The organization's key couldn't be verified and the user hasn't confirmed it yet. */
-export class OrgKeyUnverifiedError extends UserFacingError {
+/** The organization has the name of one this device already knew. Writes are refused until the user reviews it. */
+export class OrgLookalikeError extends UserFacingError {
   readonly organizationId: string
   constructor(organizationId: string, name: string) {
-    super(`The key of ${name} couldn't be verified. Confirm it before saving items to ${name}.`)
+    super(`${name} has the same name as an organization this device already knew. Review it before saving to it.`)
     this.organizationId = organizationId
   }
+}
+
+/** The first write to the organization needs the user's confirmation, and there was no one to ask. */
+export class OrgWriteConfirmationError extends UserFacingError {
+  readonly organizationId: string
+  constructor(organizationId: string, name: string) {
+    super(`Compare ${name}'s key fingerprint and confirm it before saving to ${name} from this device.`)
+    this.organizationId = organizationId
+  }
+}
+
+/** The user didn't confirm the first write: nothing was sent. */
+export class WriteCancelledError extends UserFacingError {
+  constructor() {
+    super("Nothing was saved.")
+    this.name = "WriteCancelledError"
+  }
+}
+
+/** What the confirmation before the first write shows. */
+export interface WriteConfirmationRequest {
+  organizationId: string
+  name: string
+  /** The fingerprint phrase of the key the write would use. */
+  words: string[]
+  /** Why the key couldn't be checked against the organization's data, if it couldn't. */
+  unverified: "no-data" | "failed" | null
 }
 
 /** What the guard needs to know about an organization, from the decrypted vault. */
@@ -190,45 +317,107 @@ export interface GuardedOrganization {
 }
 
 export interface GuardContext {
-  userId: string
   pinKey: CryptoKey | null | undefined
   /** Unwraps an organization key with the account's private key. */
   unwrap: (encryptedKey: string) => Promise<Bytes>
-  store: PinStore
+  store: TrustStore
+  /** Asks the user before a first write: null when they cancel. Without it, such a write is refused. */
+  confirm?: (request: WriteConfirmationRequest) => Promise<WriteConfirmation | null>
+}
+
+function requirePinKey(context: GuardContext): CryptoKey {
+  if (!context.pinKey) {
+    throw new UserFacingError("This session can't verify organization keys. Lock the vault and unlock it again.")
+  }
+  return context.pinKey
+}
+
+/** Reads the account's book, changes one record and writes it back, in one step. */
+function updateRecord(
+  context: GuardContext,
+  namespace: string,
+  id: string,
+  change: (record: OrgRecord | undefined) => OrgRecord
+) {
+  const book = context.store.load(namespace) ?? { orgs: {} }
+  book.orgs[id] = change(book.orgs[id])
+  context.store.save(namespace, book)
 }
 
 /**
  * The organization key to encrypt with, checked at the moment of writing rather than trusted from an earlier sync.
- * The key is unwrapped again, its pin recomputed and compared with the stored one; with nothing stored, only passing
- * shape checks pin it. Throws `OrgKeyChangedError` or `OrgKeyUnverifiedError` instead of returning a doubtful key.
+ * The key is unwrapped again and its pin recomputed. A changed key or a look-alike organization is refused; the first
+ * write with a key on this device waits for `context.confirm`, and only its yes pins the key for writing. Throws
+ * instead of returning a doubtful key; nothing has been sent when it does.
  */
 export async function orgKeyForWrite(organization: GuardedOrganization, context: GuardContext): Promise<SymmetricKey> {
-  if (!context.pinKey) {
-    throw new UserFacingError("This session can't verify organization keys. Lock the vault and unlock it again.")
-  }
+  const pinKey = requirePinKey(context)
   const raw = await context.unwrap(organization.encryptedKey)
   // Organization keys are always 64 bytes (AES-256 + HMAC-SHA256); anything else is refused outright.
   const key = await importAuthenticatedKey(raw)
-  const pin = await orgKeyPin(context.pinKey, organization.id, raw)
-  const stored = context.store.get(context.userId, organization.id)
-  const trust = assessOrgKey(pin, stored, organization.evidence)
-  if (trust.status === "changed") throw new OrgKeyChangedError(organization.id, organization.name)
-  if (trust.status === "unverified") throw new OrgKeyUnverifiedError(organization.id, organization.name)
-  if (stored === null) context.store.set(context.userId, organization.id, pin)
+  const [namespace, pin] = await Promise.all([trustNamespace(pinKey), orgKeyPin(pinKey, organization.id, raw)])
+  const check = () => {
+    const gate = writeGate(context.store.load(namespace)?.orgs[organization.id], pin, organization.evidence)
+    if (gate.kind === "changed") throw new OrgKeyChangedError(organization.id, organization.name)
+    if (gate.kind === "lookalike") throw new OrgLookalikeError(organization.id, organization.name)
+    return gate
+  }
+
+  const gate = check()
+  if (gate.kind === "allow") return key
+  if (!context.confirm) throw new OrgWriteConfirmationError(organization.id, organization.name)
+  const answer = await context.confirm({
+    organizationId: organization.id,
+    name: organization.name,
+    words: await orgFingerprint(raw, organization.id),
+    unverified: gate.unverified,
+  })
+  if (!answer) throw new WriteCancelledError()
+  // The records may have changed while the user decided (another tab, a sync): check again before pinning.
+  check()
+  // A key the shape checks couldn't vouch for is pinned only once its phrase was compared. Saved without comparing,
+  // this one write goes ahead and the next one asks again, as it did before this device had a first-write gate.
+  if (gate.unverified && answer !== "compared") return key
+  updateRecord(context, namespace, organization.id, (record) => confirmWrite(record, pin, answer))
   return key
 }
 
 /**
- * The user's deliberate "trust this key": after confirming an unverified key, or a changed one (an organization key
- * rotation they have checked with an owner). Pins the key as it is now.
+ * The user's deliberate "trust this key" for a changed one (an organization key rotation they checked with an owner).
+ * Pins the key as it is now, unconfirmed: the next write shows its phrase and asks again.
  */
 export async function trustOrgKey(organization: GuardedOrganization, context: GuardContext): Promise<void> {
-  if (!context.pinKey) {
-    throw new UserFacingError("This session can't verify organization keys. Lock the vault and unlock it again.")
-  }
+  const pinKey = requirePinKey(context)
   const raw = await context.unwrap(organization.encryptedKey)
   if (raw.length !== 64) throw new Error(`Expected a 64-byte key, got ${raw.length} bytes`)
-  context.store.set(context.userId, organization.id, await orgKeyPin(context.pinKey, organization.id, raw))
+  const [namespace, pin] = await Promise.all([trustNamespace(pinKey), orgKeyPin(pinKey, organization.id, raw)])
+  updateRecord(context, namespace, organization.id, (record) => ({
+    ...(record ?? emptyRecord()),
+    pin,
+    confirmed: null,
+  }))
+}
+
+/**
+ * The user reviewed a look-alike organization (checked with an owner that it is a different organization, or a
+ * re-created one) and lets it be written to. Its first write still asks, as for any organization.
+ */
+export async function clearLookalike(organizationId: string, context: GuardContext): Promise<void> {
+  const namespace = await trustNamespace(requirePinKey(context))
+  updateRecord(context, namespace, organizationId, (record) => ({ ...(record ?? emptyRecord()), lookalike: false }))
+}
+
+/** The user saw the notices: new organizations become known, departed ones are no longer announced. */
+export async function acknowledgeOrganizations(organizationIds: readonly string[], context: GuardContext) {
+  const namespace = await trustNamespace(requirePinKey(context))
+  const book = context.store.load(namespace)
+  if (!book) return
+  for (const id of organizationIds) {
+    const record = book.orgs[id]
+    if (record?.seen === "new") record.seen = "known"
+    if (record?.seen === "gone") record.seen = "left"
+  }
+  context.store.save(namespace, book)
 }
 
 /** The organization key's fingerprint phrase as this account receives the key, with the pin it belongs to. */
@@ -243,23 +432,22 @@ export async function orgKeyFingerprint(
   organization: GuardedOrganization,
   context: GuardContext
 ): Promise<OrgKeyFingerprint> {
-  if (!context.pinKey) {
-    throw new UserFacingError("This session can't verify organization keys. Lock the vault and unlock it again.")
-  }
+  const pinKey = requirePinKey(context)
   const raw = await context.unwrap(organization.encryptedKey)
   if (raw.length !== 64) throw new Error(`Expected a 64-byte key, got ${raw.length} bytes`)
   const [words, pin] = await Promise.all([
     orgFingerprint(raw, organization.id),
-    orgKeyPin(context.pinKey, organization.id, raw),
+    orgKeyPin(pinKey, organization.id, raw),
   ])
   return { words, pin }
 }
 
 /**
- * "I've compared it": the user compared the phrase of the key with `pin` with another member and it matched. The mark
- * goes on this device's pin record. With nothing pinned yet (an unverified key), a matching phrase is stronger
- * evidence than the shape checks, so this deliberate act pins the key too. A key that differs from the pinned one is
- * never trusted this way: that is the changed-key review's job.
+ * "I've compared it": the user compared the phrase of the key with `pin` with another member and it matched. It pins
+ * the key and confirms writing with it ("compared"), like the same answer to the first-write confirmation. With
+ * nothing pinned yet, even for an unverified key (no data, or data that doesn't open), a matching phrase is the
+ * out-of-band check the shape checks can only approximate, so this deliberate act pins it. A key that differs from
+ * the pinned one is never trusted this way: that is the changed-key review's job.
  */
 export async function markOrgKeyCompared(
   organization: GuardedOrganization,
@@ -270,10 +458,9 @@ export async function markOrgKeyCompared(
   if (current.pin !== pin) {
     throw new UserFacingError(`${organization.name}'s key changed while you were comparing. Compare the new phrase.`)
   }
-  const stored = context.store.get(context.userId, organization.id)
-  if (stored !== null && stored !== pin) throw new OrgKeyChangedError(organization.id, organization.name)
-  if (stored === null) context.store.set(context.userId, organization.id, pin)
-  if (!context.store.markCompared(context.userId, organization.id, pin)) {
-    throw new Error("The comparison couldn't be saved")
-  }
+  const namespace = await trustNamespace(requirePinKey(context))
+  updateRecord(context, namespace, organization.id, (record) => {
+    if (record?.pin && record.pin !== pin) throw new OrgKeyChangedError(organization.id, organization.name)
+    return confirmWrite(record, pin, "compared")
+  })
 }

@@ -1,47 +1,86 @@
-// The organization-key guardrail: pins checked against Node's crypto (an independent HKDF and HMAC), and the
-// decisions that block or allow writes.
+// The organization-key guardrail: pins and the account namespace checked against Node's crypto (an independent HKDF
+// and HMAC), the records' storage and migration, and the decisions that block, ask before, or allow writes.
 import * as node from "node:crypto"
 
 import { describe, expect, it } from "vite-plus/test"
 
+import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
+
 import {
   OrgKeyChangedError,
-  OrgKeyUnverifiedError,
-  type PinStore,
+  OrgLookalikeError,
+  OrgWriteConfirmationError,
+  WriteCancelledError,
+  type WriteConfirmationRequest,
+  acknowledgeOrganizations,
   assessOrgKey,
-  createPinStore,
+  clearLookalike,
+  confirmWrite,
   derivePinKey,
   markOrgKeyCompared,
+  normalizeName,
+  observe,
+  observeOrganizations,
   orgKeyFingerprint,
   orgKeyForWrite,
   orgKeyPin,
-  parsePinRecord,
   trustOrgKey,
+  writeGate,
 } from "./org-trust"
+import {
+  type OrgRecord,
+  type TrustBook,
+  type WriteConfirmation,
+  createTrustStore,
+  emptyRecord,
+  migrateLegacy,
+  parseBook,
+  parseLegacyRecord,
+  serializeBook,
+  trustNamespace,
+} from "./org-trust-store"
 
 const INFO = "PoliNetwork Vault organization key pin v1"
+const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
 const ORG = "6f1c0a4e-0000-4000-8000-000000000001"
+const OTHER = "6f1c0a4e-0000-4000-8000-000000000002"
+
+const nodePinKey = (userKey: Buffer) => Buffer.from(node.hkdfSync("sha256", userKey, Buffer.alloc(0), INFO, 32))
 
 /** The pin as Node computes it: HKDF-SHA256(userKey, salt = "", info) → HMAC-SHA256(pinKey, orgId ‖ orgKey). */
 function nodePin(userKey: Buffer, organizationId: string, orgKey: Buffer): string {
-  const pinKey = Buffer.from(node.hkdfSync("sha256", userKey, Buffer.alloc(0), INFO, 32))
-  return node.createHmac("sha256", pinKey).update(organizationId, "utf8").update(orgKey).digest("base64")
+  return node.createHmac("sha256", nodePinKey(userKey)).update(organizationId, "utf8").update(orgKey).digest("base64")
+}
+
+/** The namespace as Node computes it: base64url(HMAC-SHA256(pinKey, label)), without padding. */
+function nodeNamespace(userKey: Buffer): string {
+  return node.createHmac("sha256", nodePinKey(userKey)).update(NAMESPACE_LABEL, "utf8").digest("base64url")
 }
 
 const bytes = (buffer: Buffer) => new Uint8Array(buffer)
 
-function memoryStore(): PinStore & { entries: Map<string, string> } {
-  const entries = new Map<string, string>()
+/** A Storage over a Map, enumerable like localStorage. */
+function mapStorage(data = new Map<string, string>()): Storage & { data: Map<string, string> } {
   return {
-    entries,
-    get: (userId, organizationId) => entries.get(`${userId}:${organizationId}`) ?? null,
-    set: (userId, organizationId, pin) => void entries.set(`${userId}:${organizationId}`, pin),
-    compared: (userId, organizationId, pin) => entries.get(`${userId}:${organizationId}:compared`) === pin,
-    markCompared: (userId, organizationId, pin) => {
-      if (entries.get(`${userId}:${organizationId}`) !== pin) return false
-      entries.set(`${userId}:${organizationId}:compared`, pin)
-      return true
+    data,
+    get length() {
+      return data.size
     },
+    key: (index: number) => [...data.keys()][index] ?? null,
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => void data.set(key, value),
+    removeItem: (key: string) => void data.delete(key),
+    clear: () => data.clear(),
+  }
+}
+
+const quietly = <T>(run: () => T): T => {
+  const errors = console.error
+  console.error = () => undefined
+  try {
+    return run()
+  } finally {
+    console.error = errors
   }
 }
 
@@ -62,7 +101,7 @@ describe("organization key pins", () => {
     const pin = await orgKeyPin(pinKey, ORG, bytes(orgKey))
     expect(await orgKeyPin(pinKey, ORG, bytes(orgKey))).toBe(pin)
     expect(await orgKeyPin(await derivePinKey(bytes(node.randomBytes(64))), ORG, bytes(orgKey))).not.toBe(pin)
-    expect(await orgKeyPin(pinKey, `${ORG.slice(0, -1)}2`, bytes(orgKey))).not.toBe(pin)
+    expect(await orgKeyPin(pinKey, OTHER, bytes(orgKey))).not.toBe(pin)
     expect(await orgKeyPin(pinKey, ORG, bytes(node.randomBytes(64)))).not.toBe(pin)
   })
 
@@ -74,6 +113,27 @@ describe("organization key pins", () => {
   })
 })
 
+describe("the account namespace", () => {
+  it("matches Node's HKDF and HMAC, and depends only on the user key", async () => {
+    for (const length of [64, 32]) {
+      const userKey = node.randomBytes(length)
+      const namespace = await trustNamespace(await derivePinKey(bytes(userKey)))
+      expect(namespace).toBe(nodeNamespace(userKey))
+      expect(namespace).toMatch(/^[A-Za-z0-9_-]{43}$/)
+      // The same user key gives the same namespace, whatever user id the server sends: none goes in.
+      expect(await trustNamespace(await derivePinKey(bytes(userKey)))).toBe(namespace)
+    }
+    const a = await trustNamespace(await derivePinKey(bytes(node.randomBytes(64))))
+    const b = await trustNamespace(await derivePinKey(bytes(node.randomBytes(64))))
+    expect(a).not.toBe(b)
+  })
+
+  it("can't be mistaken for a pin: the label is shorter than any pin's message", async () => {
+    // A pin's message is the organization id and a 64-byte key; the label is a fixed 30-byte string.
+    expect(Buffer.byteLength(NAMESPACE_LABEL)).toBeLessThan(64)
+  })
+})
+
 describe("assessOrgKey", () => {
   const some = { verified: 3, failed: 0 }
   it("trusts a key that matches its pin, whatever the data says", () => {
@@ -82,7 +142,7 @@ describe("assessOrgKey", () => {
   it("blocks a key that differs from its pin, whatever the data says", () => {
     expect(assessOrgKey("b", "a", some)).toEqual({ status: "changed" })
   })
-  it("trusts a first sighting only when the organization's data verifies", () => {
+  it("trusts a first sighting for reading only when the organization's data verifies", () => {
     expect(assessOrgKey("a", null, some)).toEqual({ status: "trusted" })
     expect(assessOrgKey("a", null, { verified: 0, failed: 0 })).toEqual({ status: "unverified", reason: "no-data" })
     expect(assessOrgKey("a", null, { verified: 4, failed: 1 })).toEqual({ status: "unverified", reason: "failed" })
@@ -92,32 +152,352 @@ describe("assessOrgKey", () => {
   })
 })
 
-describe("orgKeyForWrite", () => {
+describe("the records", () => {
+  const record = (fields: Partial<OrgRecord>): OrgRecord => ({ ...emptyRecord(), ...fields })
+
+  it("round-trip, and hold no key material", () => {
+    const book: TrustBook = {
+      orgs: {
+        [ORG]: record({ pin: "cGlu", confirmed: "compared", name: "2.aXY=|ZGF0YQ==|bWFj", seen: "known" }),
+        [OTHER]: record({ pin: null, seen: "new", lookalike: true }),
+      },
+    }
+    const stored = serializeBook(book)
+    expect(parseBook(stored)).toEqual(book)
+    expect(JSON.parse(stored)).toEqual({
+      v: 1,
+      orgs: {
+        [ORG]: { pin: "cGlu", confirmed: "compared", name: "2.aXY=|ZGF0YQ==|bWFj", seen: "known" },
+        [OTHER]: { pin: null, confirmed: null, name: null, seen: "new", lookalike: true },
+      },
+    })
+  })
+
+  it("drop what doesn't parse: a damaged record is a first sighting, never trusted", () => {
+    expect(quietly(() => parseBook("{broken"))).toBeNull()
+    expect(parseBook('{"v":1}')).toBeNull()
+    expect(parseBook(null)).toBeNull()
+    const parsed = parseBook(
+      JSON.stringify({
+        orgs: {
+          a: "not an object",
+          b: { pin: "", confirmed: "compared" },
+          c: { pin: "cGlu", confirmed: "yes", seen: "whatever", name: "plain name" },
+        },
+      })
+    )
+    // A confirmation without a pin means nothing; an unknown confirmation is none; names must be EncStrings.
+    expect(parsed).toEqual({
+      orgs: { b: record({}), c: record({ pin: "cGlu" }) },
+    })
+  })
+
+  it("read the old layout's records", () => {
+    expect(parseLegacyRecord("cGlu")).toEqual({ pin: "cGlu", compared: false })
+    expect(parseLegacyRecord('{"pin":"cGlu","compared":true}')).toEqual({ pin: "cGlu", compared: true })
+    expect(parseLegacyRecord('{"pin":"cGlu"}')).toEqual({ pin: "cGlu", compared: false })
+    expect(quietly(() => parseLegacyRecord("{broken"))).toBeNull()
+    expect(parseLegacyRecord('{"compared":true}')).toBeNull()
+    expect(parseLegacyRecord(null)).toBeNull()
+  })
+
+  it("live in localStorage under the namespace, and in memory when storage refuses", () => {
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
+    store.save("ns", { orgs: { [ORG]: record({ pin: "pin" }) } })
+    expect([...storage.data.keys()]).toEqual(["org-trust:ns"])
+    expect(createTrustStore(() => storage).load("ns")?.orgs[ORG]?.pin).toBe("pin")
+    expect(store.load("other")).toBeNull()
+
+    const refusing = {
+      getItem: () => {
+        throw new Error("denied")
+      },
+      setItem: () => {
+        throw new Error("denied")
+      },
+    } as unknown as Storage
+    quietly(() => {
+      const memory = createTrustStore(() => refusing)
+      memory.save("ns", { orgs: { [ORG]: record({ pin: "pin" }) } })
+      expect(memory.load("ns")?.orgs[ORG]?.pin).toBe("pin")
+    })
+  })
+})
+
+describe("moving the old layout's pins into the namespace", () => {
+  it("moves this user id's pins once, keeps comparisons, and asks again before writing with the rest", () => {
+    const storage = mapStorage(
+      new Map([
+        [`org-key-pin:user:${ORG}`, '{"pin":"compared-pin","compared":true}'],
+        [`org-key-pin:user:${OTHER}`, "bare-pin"],
+        ["org-key-pin:user:gone-org", "gone-pin"],
+        ["org-key-pin:user:broken", "{broken"],
+        [`org-key-pin:someone-else:${ORG}`, "their-pin"],
+        ["theme", "dark"],
+      ])
+    )
+    const store = createTrustStore(() => storage)
+    quietly(() => migrateLegacy(store, "ns", "user", new Set([ORG, OTHER])))
+
+    expect(store.load("ns")).toEqual({
+      orgs: {
+        [ORG]: { ...emptyRecord(), pin: "compared-pin", confirmed: "compared" },
+        [OTHER]: { ...emptyRecord(), pin: "bare-pin", confirmed: null },
+        // Not in the sync: an acknowledged departure, without a name to announce.
+        "gone-org": { ...emptyRecord(), pin: "gone-pin", seen: "left" },
+      },
+    })
+    // This account's old records are gone (the damaged one too); another account's and other keys stay.
+    expect([...storage.data.keys()].sort()).toEqual([`org-key-pin:someone-else:${ORG}`, "org-trust:ns", "theme"])
+
+    // Once: a book in the namespace is never replaced by old records, whatever user id the server sends later.
+    storage.data.set(`org-key-pin:someone-else:${OTHER}`, "injected")
+    migrateLegacy(store, "ns", "someone-else", new Set([ORG, OTHER]))
+    expect(store.load("ns")?.orgs[OTHER]?.pin).toBe("bare-pin")
+    expect(storage.data.has(`org-key-pin:someone-else:${OTHER}`)).toBe(true)
+  })
+
+  it("writes nothing when there is nothing to move", () => {
+    const storage = mapStorage()
+    migrateLegacy(
+      createTrustStore(() => storage),
+      "ns",
+      "user",
+      new Set([ORG])
+    )
+    expect(storage.data.size).toBe(0)
+  })
+})
+
+describe("observe", () => {
+  const evidence = { verified: 2, failed: 0 }
+  const org = (id: string, name: string, pin: string | null = `pin-${id}`, data = evidence) => ({
+    id,
+    name,
+    pin,
+    evidence: data,
+  })
+
+  it("records a first device's organizations without notices, pinned for reading but not confirmed", () => {
+    const result = observe(null, new Map(), [
+      org(ORG, "PoliNetwork"),
+      org(OTHER, "Board", "p2", { verified: 0, failed: 0 }),
+    ])
+    expect(result.organizations.get(ORG)).toEqual({
+      trust: { status: "trusted" },
+      confirmed: null,
+      isNew: false,
+      lookalike: false,
+    })
+    expect(result.organizations.get(OTHER)?.trust).toEqual({ status: "unverified", reason: "no-data" })
+    expect(result.book.orgs[ORG]).toMatchObject({ pin: `pin-${ORG}`, confirmed: null, seen: "known" })
+    // Nothing verified the second key, so nothing is pinned for it.
+    expect(result.book.orgs[OTHER]?.pin).toBeNull()
+    expect(result.departed).toEqual([])
+    expect(result.renamed.sort()).toEqual([ORG, OTHER].sort())
+  })
+
+  it("announces a new organization on a device that knew others, until acknowledged", () => {
+    const first = observe(null, new Map(), [org(ORG, "PoliNetwork")])
+    const names = new Map([[ORG, "PoliNetwork"]])
+    const second = observe(first.book, names, [org(ORG, "PoliNetwork"), org(OTHER, "Board")])
+    expect(second.organizations.get(OTHER)).toMatchObject({ isNew: true, lookalike: false })
+    expect(second.organizations.get(ORG)?.isNew).toBe(false)
+    expect(second.renamed).toEqual([OTHER])
+    // Still new on the next sync: only the user's acknowledgement makes it known.
+    const third = observe(second.book, names, [org(ORG, "PoliNetwork"), org(OTHER, "Board")])
+    expect(third.organizations.get(OTHER)?.isNew).toBe(true)
+  })
+
+  it("flags a new organization with a known organization's name, however it is spelled", () => {
+    expect(normalizeName("  Poli NETWORK ")).toBe(normalizeName("poli network"))
+    const first = observe(null, new Map(), [org(ORG, "Poli Network")])
+    const names = new Map([[ORG, "Poli Network"]])
+    for (const impostor of ["Poli Network", " poli  network", "POLI NETWORK", "Ｐｏｌｉ Network"]) {
+      // The real one hidden, or both shown: either way the newcomer is suspect.
+      for (const current of [[org(OTHER, impostor)], [org(ORG, "Poli Network"), org(OTHER, impostor)]]) {
+        const result = observe(first.book, names, current)
+        expect(result.organizations.get(OTHER)).toMatchObject({ lookalike: true, isNew: true })
+        expect(result.book.orgs[OTHER]?.lookalike).toBe(true)
+      }
+    }
+    expect(observe(first.book, names, [org(OTHER, "Board")]).organizations.get(OTHER)?.lookalike).toBe(false)
+  })
+
+  it("announces an organization that disappeared, keeps its pin, and takes it back when it returns", () => {
+    const first = observe(null, new Map(), [org(ORG, "PoliNetwork"), org(OTHER, "Board")])
+    const names = new Map([
+      [ORG, "PoliNetwork"],
+      [OTHER, "Board"],
+    ])
+    const gone = observe(first.book, names, [org(ORG, "PoliNetwork")])
+    expect(gone.departed).toEqual([{ id: OTHER, name: "Board" }])
+    expect(gone.book.orgs[OTHER]).toMatchObject({ seen: "gone", pin: `pin-${OTHER}` })
+    expect(observe(gone.book, names, [org(ORG, "PoliNetwork")]).departed).toHaveLength(1)
+
+    // Acknowledged ("left"): no longer announced. Back with another key: a change, not a first sighting.
+    const left = { orgs: { ...gone.book.orgs, [OTHER]: { ...gone.book.orgs[OTHER]!, seen: "left" as const } } }
+    expect(observe(left, names, [org(ORG, "PoliNetwork")]).departed).toEqual([])
+    const back = observe(left, names, [org(ORG, "PoliNetwork"), org(OTHER, "Board", "another key")])
+    expect(back.organizations.get(OTHER)).toMatchObject({ trust: { status: "changed" }, isNew: false })
+    expect(back.book.orgs[OTHER]?.seen).toBe("known")
+  })
+
+  it("reports a confirmation only for the key it was given for", () => {
+    const book: TrustBook = { orgs: { [ORG]: { ...emptyRecord(), pin: `pin-${ORG}`, confirmed: "not-compared" } } }
+    expect(observe(book, new Map(), [org(ORG, "PoliNetwork")]).organizations.get(ORG)?.confirmed).toBe("not-compared")
+    expect(observe(book, new Map(), [org(ORG, "PoliNetwork", "swapped")]).organizations.get(ORG)).toMatchObject({
+      trust: { status: "changed" },
+      confirmed: null,
+    })
+  })
+})
+
+describe("the first-write gate", () => {
+  const verified = { verified: 2, failed: 0 }
+  const none = { verified: 0, failed: 0 }
+  const record = (fields: Partial<OrgRecord>): OrgRecord => ({ ...emptyRecord(), ...fields })
+
+  it("decides from the record and the key given now", () => {
+    // No record (a first sighting, or storage that was cleared): ask, never allow.
+    expect(writeGate(undefined, "p", verified)).toEqual({ kind: "confirm", unverified: null })
+    expect(writeGate(undefined, "p", none)).toEqual({ kind: "confirm", unverified: "no-data" })
+    expect(writeGate(undefined, "p", { verified: 3, failed: 1 })).toEqual({ kind: "confirm", unverified: "failed" })
+    // Pinned on reading, never confirmed: ask.
+    expect(writeGate(record({ pin: "p" }), "p", verified)).toEqual({ kind: "confirm", unverified: null })
+    expect(writeGate(record({ pin: "p" }), "p", none)).toEqual({ kind: "confirm", unverified: null })
+    // Confirmed for this key, either way: allow.
+    expect(writeGate(record({ pin: "p", confirmed: "compared" }), "p", none)).toEqual({ kind: "allow" })
+    expect(writeGate(record({ pin: "p", confirmed: "not-compared" }), "p", verified)).toEqual({ kind: "allow" })
+    // Another key: blocked, confirmed or not.
+    expect(writeGate(record({ pin: "p", confirmed: "compared" }), "q", verified)).toEqual({ kind: "changed" })
+    // A look-alike: blocked until reviewed, even when confirmed.
+    expect(writeGate(record({ pin: "p", confirmed: "compared", lookalike: true }), "p", verified)).toEqual({
+      kind: "lookalike",
+    })
+    expect(writeGate(record({ lookalike: true }), "p", verified)).toEqual({ kind: "lookalike" })
+  })
+
+  it("records the answer for the key, and never downgrades a comparison", () => {
+    expect(confirmWrite(undefined, "p", "not-compared")).toEqual(record({ pin: "p", confirmed: "not-compared" }))
+    expect(confirmWrite(record({ pin: "p", confirmed: "compared" }), "p", "not-compared").confirmed).toBe("compared")
+    expect(confirmWrite(record({ pin: "p", confirmed: "not-compared" }), "p", "compared").confirmed).toBe("compared")
+    expect(confirmWrite(record({ pin: "old", confirmed: "compared", seen: "new" }), "p", "not-compared")).toEqual(
+      record({ pin: "p", confirmed: "not-compared", seen: "new" })
+    )
+  })
+})
+
+describe("writing through the guardrail", () => {
   async function setup(evidence = { verified: 2, failed: 0 }) {
     const userKey = node.randomBytes(64)
     const realKey = node.randomBytes(64)
-    const store = memoryStore()
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
     let served: Buffer = realKey
+    const asked: WriteConfirmationRequest[] = []
+    let reply: WriteConfirmation | null = "compared"
+    const pinKey = await derivePinKey(bytes(userKey))
     const context = {
-      userId: "user",
-      pinKey: await derivePinKey(bytes(userKey)),
+      pinKey,
       unwrap: async () => bytes(served),
       store,
+      confirm: async (request: WriteConfirmationRequest) => {
+        asked.push(request)
+        return reply
+      },
     }
     const organization = { id: ORG, name: "PoliNetwork", encryptedKey: "4.unused", evidence }
-    const serve = (key: Buffer) => (served = key)
-    return { userKey, realKey, store, context, organization, serve }
+    const namespace = await trustNamespace(pinKey)
+    return {
+      userKey,
+      realKey,
+      storage,
+      store,
+      context,
+      organization,
+      asked,
+      namespace,
+      record: () => store.load(namespace)?.orgs[ORG],
+      serve: (key: Buffer) => (served = key),
+      answer: (value: WriteConfirmation | null) => (reply = value),
+    }
   }
 
-  it("pins a first sighting whose data verifies, then keeps allowing the same key", async () => {
-    const { userKey, realKey, store, context, organization } = await setup()
+  it("asks before the first write, with the organization's name and phrase, then stops asking", async () => {
+    const { userKey, realKey, context, organization, asked, record } = await setup()
     await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
-    expect(store.get("user", ORG)).toBe(nodePin(userKey, ORG, realKey))
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toMatchObject({ organizationId: ORG, name: "PoliNetwork", unverified: null })
+    expect(asked[0]?.words).toEqual((await orgKeyFingerprint(organization, context)).words)
+    expect(record()).toMatchObject({ pin: nodePin(userKey, ORG, realKey), confirmed: "compared" })
     await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+    expect(asked).toHaveLength(1)
   })
 
-  it("blocks a swapped key, and allows it only after the user trusts it", async () => {
-    const { userKey, store, context, organization, serve } = await setup()
+  it("refuses a first write when there is no one to ask, and records nothing", async () => {
+    const { context, organization, record } = await setup()
+    await expect(orgKeyForWrite(organization, { ...context, confirm: undefined })).rejects.toBeInstanceOf(
+      OrgWriteConfirmationError
+    )
+    expect(record()).toBeUndefined()
+  })
+
+  it("sends nothing when the user cancels, and asks again next time", async () => {
+    const { context, organization, asked, record, answer } = await setup()
+    answer(null)
+    await expect(orgKeyForWrite(organization, context)).rejects.toBeInstanceOf(WriteCancelledError)
+    expect(record()?.confirmed ?? null).toBeNull()
+    answer("not-compared")
+    await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+    expect(asked).toHaveLength(2)
+    // Saved without comparing: allowed, recorded as such (the nudge to compare stays).
+    expect(record()?.confirmed).toBe("not-compared")
+  })
+
+  it("asks again, from scratch, when the records disappear", async () => {
+    const { storage, context, organization, asked } = await setup()
+    await orgKeyForWrite(organization, context)
+    // Cleared storage (Clear-Site-Data, or the user): a first sighting again, never trusted.
+    storage.clear()
+    await orgKeyForWrite(organization, context)
+    expect(asked).toHaveLength(2)
+  })
+
+  it("says why an unverified key couldn't be checked", async () => {
+    for (const [evidence, reason] of [
+      [{ verified: 0, failed: 0 }, "no-data"],
+      [{ verified: 2, failed: 1 }, "failed"],
+    ] as const) {
+      const { context, organization, asked, record } = await setup(evidence)
+      await orgKeyForWrite(organization, context)
+      expect(asked[0]?.unverified).toBe(reason)
+      expect(record()?.confirmed).toBe("compared")
+    }
+  })
+
+  it("doesn't pin an unverified key saved to without comparing: every write asks until it is compared", async () => {
+    for (const evidence of [
+      { verified: 0, failed: 0 },
+      { verified: 2, failed: 1 },
+    ]) {
+      const { context, organization, asked, record, answer } = await setup(evidence)
+      answer("not-compared")
+      await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+      await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+      expect(asked).toHaveLength(2)
+      expect(record()?.pin ?? null).toBeNull()
+      answer("compared")
+      await orgKeyForWrite(organization, context)
+      expect(record()?.confirmed).toBe("compared")
+      await orgKeyForWrite(organization, context)
+      expect(asked).toHaveLength(3)
+    }
+  })
+
+  it("blocks a swapped key, even one asked about, and asks again once the user trusts it", async () => {
+    const { userKey, context, organization, serve, asked, record } = await setup()
     await orgKeyForWrite(organization, context)
     const swapped = node.randomBytes(64)
     serve(swapped)
@@ -126,22 +506,45 @@ describe("orgKeyForWrite", () => {
     await expect(orgKeyForWrite({ ...organization, evidence: { verified: 9, failed: 0 } }, context)).rejects.toThrow(
       OrgKeyChangedError
     )
+    expect(asked).toHaveLength(1)
     await trustOrgKey(organization, context)
-    expect(store.get("user", ORG)).toBe(nodePin(userKey, ORG, swapped))
+    expect(record()).toMatchObject({ pin: nodePin(userKey, ORG, swapped), confirmed: null })
     await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+    expect(asked).toHaveLength(2)
   })
 
-  it("asks for a confirmation when nothing verifies the key, and pins it once confirmed", async () => {
-    for (const evidence of [
-      { verified: 0, failed: 0 },
-      { verified: 2, failed: 1 },
-    ]) {
-      const { store, context, organization } = await setup(evidence)
-      await expect(orgKeyForWrite(organization, context)).rejects.toBeInstanceOf(OrgKeyUnverifiedError)
-      expect(store.get("user", ORG)).toBeNull()
-      await trustOrgKey(organization, context)
-      await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+  it("refuses to pin when the records changed while the user was deciding", async () => {
+    const { store, namespace, context, organization } = await setup()
+    // Another tab pinned a different key meanwhile.
+    const racing = {
+      ...context,
+      confirm: async () => {
+        store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), pin: "another tab's pin" } } })
+        return "compared" as const
+      },
     }
+    await expect(orgKeyForWrite(organization, racing)).rejects.toBeInstanceOf(OrgKeyChangedError)
+    expect(store.load(namespace)?.orgs[ORG]?.pin).toBe("another tab's pin")
+  })
+
+  it("blocks a look-alike until the user reviews it, and still asks before its first write", async () => {
+    const { store, namespace, context, organization, asked } = await setup()
+    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), lookalike: true, seen: "new" } } })
+    await expect(orgKeyForWrite(organization, context)).rejects.toBeInstanceOf(OrgLookalikeError)
+    expect(asked).toHaveLength(0)
+    await clearLookalike(ORG, context)
+    await orgKeyForWrite(organization, context)
+    expect(asked).toHaveLength(1)
+  })
+
+  it("acknowledges notices: new becomes known, gone becomes left", async () => {
+    const { store, namespace, context } = await setup()
+    store.save(namespace, {
+      orgs: { [ORG]: { ...emptyRecord(), seen: "new" }, [OTHER]: { ...emptyRecord(), seen: "gone" } },
+    })
+    await acknowledgeOrganizations([ORG, OTHER, "unknown"], context)
+    expect(store.load(namespace)?.orgs[ORG]?.seen).toBe("known")
+    expect(store.load(namespace)?.orgs[OTHER]?.seen).toBe("left")
   })
 
   it("refuses keys that aren't 64 bytes, and sessions without a pin key", async () => {
@@ -157,28 +560,39 @@ describe("orgKeyForWrite", () => {
 describe("comparing the fingerprint phrase", () => {
   async function setup(evidence = { verified: 2, failed: 0 }) {
     const realKey = node.randomBytes(64)
-    const store = createPinStore(() => undefined)
+    const store = createTrustStore(() => undefined)
     let served: Buffer = realKey
+    const pinKey = await derivePinKey(bytes(node.randomBytes(64)))
+    const asked: string[] = []
     const context = {
-      userId: "user",
-      pinKey: await derivePinKey(bytes(node.randomBytes(64))),
+      pinKey,
       unwrap: async () => bytes(served),
       store,
+      confirm: async (request: WriteConfirmationRequest) => {
+        asked.push(request.organizationId)
+        return "not-compared" as const
+      },
     }
     const organization = { id: ORG, name: "PoliNetwork", encryptedKey: "4.unused", evidence }
-    return { store, context, organization, serve: (key: Buffer) => (served = key) }
+    const namespace = await trustNamespace(pinKey)
+    return {
+      context,
+      organization,
+      asked,
+      record: () => store.load(namespace)?.orgs[ORG],
+      serve: (key: Buffer) => (served = key),
+    }
   }
 
-  it("marks the pinned key as compared, and a trusted key change clears the mark", async () => {
-    const { store, context, organization, serve } = await setup()
-    await orgKeyForWrite(organization, context)
+  it("confirms writing with the compared key, and a trusted key change clears the mark", async () => {
+    const { context, organization, asked, record, serve } = await setup()
     const shown = await orgKeyFingerprint(organization, context)
     expect(shown.words).toHaveLength(6)
-    expect(store.compared("user", ORG, shown.pin)).toBe(false)
     await markOrgKeyCompared(organization, context, shown.pin)
-    expect(store.compared("user", ORG, shown.pin)).toBe(true)
-    // The mark doesn't change what writes may do.
+    expect(record()).toMatchObject({ pin: shown.pin, confirmed: "compared" })
+    // Compared beforehand: the first write doesn't need to ask.
     await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
+    expect(asked).toEqual([])
 
     serve(node.randomBytes(64))
     const changed = await orgKeyFingerprint(organization, context)
@@ -186,83 +600,72 @@ describe("comparing the fingerprint phrase", () => {
     // A changed key is never trusted by a comparison: the review does that.
     await expect(markOrgKeyCompared(organization, context, changed.pin)).rejects.toBeInstanceOf(OrgKeyChangedError)
     await trustOrgKey(organization, context)
-    expect(store.compared("user", ORG, changed.pin)).toBe(false)
+    expect(record()).toMatchObject({ pin: changed.pin, confirmed: null })
   })
 
   it("pins an unverified key the user compared, and refuses a mark for a key no longer served", async () => {
-    const { store, context, organization, serve } = await setup({ verified: 0, failed: 0 })
+    const { context, organization, record, serve } = await setup({ verified: 0, failed: 0 })
     const shown = await orgKeyFingerprint(organization, context)
-    expect(store.get("user", ORG)).toBeNull()
     serve(node.randomBytes(64))
     await expect(markOrgKeyCompared(organization, context, shown.pin)).rejects.toThrow(
       /changed while you were comparing/
     )
-    expect(store.get("user", ORG)).toBeNull()
+    expect(record()).toBeUndefined()
 
     const current = await orgKeyFingerprint(organization, context)
     await markOrgKeyCompared(organization, context, current.pin)
-    expect(store.get("user", ORG)).toBe(current.pin)
-    expect(store.compared("user", ORG, current.pin)).toBe(true)
-    await expect(orgKeyForWrite(organization, context)).resolves.toBeTruthy()
-  })
-
-  it("reads records written before the mark existed, and ignores damaged ones", () => {
-    expect(parsePinRecord("cGlu")).toEqual({ pin: "cGlu", compared: false })
-    expect(parsePinRecord('{"pin":"cGlu","compared":true}')).toEqual({ pin: "cGlu", compared: true })
-    expect(parsePinRecord('{"pin":"cGlu"}')).toEqual({ pin: "cGlu", compared: false })
-    const errors = console.error
-    console.error = () => undefined
-    try {
-      expect(parsePinRecord("{broken")).toBeNull()
-    } finally {
-      console.error = errors
-    }
-    expect(parsePinRecord('{"compared":true}')).toBeNull()
-    expect(parsePinRecord(null)).toBeNull()
+    expect(record()).toMatchObject({ pin: current.pin, confirmed: "compared" })
   })
 })
 
-describe("createPinStore", () => {
-  it("keeps pins in storage, per account and organization", () => {
-    const data = new Map<string, string>()
-    const storage = {
-      getItem: (key: string) => data.get(key) ?? null,
-      setItem: (key: string, value: string) => void data.set(key, value),
-    } as Storage
-    const store = createPinStore(() => storage)
-    store.set("user", ORG, "pin")
-    expect(data.get(`org-key-pin:user:${ORG}`)).toBe("pin")
-    expect(createPinStore(() => storage).get("user", ORG)).toBe("pin")
-    expect(store.get("other", ORG)).toBeNull()
+describe("observeOrganizations", () => {
+  async function keys() {
+    const raw = node.randomBytes(64)
+    return {
+      raw,
+      pinKey: await derivePinKey(bytes(raw)),
+      userKey: (await importSymmetricKey(bytes(raw))) as SymmetricKey,
+    }
+  }
 
-    // The comparison mark lives in the same record; a new pin starts without it.
-    expect(store.markCompared("user", ORG, "other pin")).toBe(false)
-    expect(store.markCompared("user", ORG, "pin")).toBe(true)
-    expect(JSON.parse(data.get(`org-key-pin:user:${ORG}`)!)).toEqual({ pin: "pin", compared: true })
-    expect(createPinStore(() => storage).compared("user", ORG, "pin")).toBe(true)
-    expect(store.get("user", ORG)).toBe("pin")
-    store.set("user", ORG, "new pin")
-    expect(store.compared("user", ORG, "new pin")).toBe(false)
-    expect(data.get(`org-key-pin:user:${ORG}`)).toBe("new pin")
+  it("keeps names encrypted under the user key, and survives a new user id from the server", async () => {
+    const account = await keys()
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
+    const evidence = { verified: 1, failed: 0 }
+    const current = [{ id: ORG, name: "PoliNetwork", pin: "p", evidence }]
+    await observeOrganizations(store, account, "user", current)
+    const stored = storage.data.get(`org-trust:${nodeNamespace(account.raw)}`)!
+    expect(stored).not.toContain("PoliNetwork")
+    expect(JSON.parse(stored).orgs[ORG].name).toMatch(/^2\./)
+
+    // The server renames the account: nothing is new, nothing is gone.
+    const again = await observeOrganizations(store, account, "renamed-user", [
+      ...current,
+      { id: OTHER, name: "PoliNetwork", pin: "q", evidence },
+    ])
+    expect(again.organizations.get(ORG)).toMatchObject({ isNew: false, lookalike: false })
+    expect(again.organizations.get(OTHER)).toMatchObject({ isNew: true, lookalike: true })
+
+    // Another account on the same device has records of its own.
+    const other = await keys()
+    const theirs = await observeOrganizations(store, other, "user", current)
+    expect(theirs.organizations.get(ORG)?.isNew).toBe(false)
+    expect(storage.data.size).toBe(2)
   })
 
-  it("falls back to memory when storage refuses", () => {
-    const refusing = {
-      getItem: () => {
-        throw new Error("denied")
-      },
-      setItem: () => {
-        throw new Error("denied")
-      },
-    } as unknown as Storage
-    const errors = console.error
-    console.error = () => undefined
-    try {
-      const store = createPinStore(() => refusing)
-      store.set("user", ORG, "pin")
-      expect(store.get("user", ORG)).toBe("pin")
-    } finally {
-      console.error = errors
-    }
+  it("names a departed organization from its stored name", async () => {
+    const account = await keys()
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
+    const evidence = { verified: 1, failed: 0 }
+    await observeOrganizations(store, account, "user", [
+      { id: ORG, name: "PoliNetwork", pin: "p", evidence },
+      { id: OTHER, name: "Board", pin: "q", evidence },
+    ])
+    const result = await observeOrganizations(store, account, "user", [
+      { id: ORG, name: "PoliNetwork", pin: "p", evidence },
+    ])
+    expect(result.departed).toEqual([{ id: OTHER, name: "Board" }])
   })
 })

@@ -110,20 +110,18 @@ export async function shareItem(
 
 /**
  * Changes which collections an organization's item is in (`PUT /api/ciphers/{id}/collections`). Nothing is
- * encrypted, but a changed or unconfirmed organization key still blocks it: all writes to such an organization wait
- * for the user. Collections this account can't write to keep the item as they had it (the server refuses changes
- * to them anyway).
+ * encrypted, but it goes through the guardrail like every write: a changed key or a look-alike organization blocks
+ * it, and the first write to the organization on this device asks first. Collections this account can't write to
+ * keep the item as they had it (the server refuses changes to them anyway).
  */
 export async function updateItemCollections(item: VaultItem, vault: Vault, collectionIds: readonly string[]) {
   if (!item.organizationId) throw new UserFacingError("Only an organization's items are in collections.")
   if (!itemAccess(item, vault).canEditCollections)
     throw new UserFacingError("You can't change this item's collections.")
   const organizationId = item.organizationId
-  const organization = vault.organizations.find((candidate) => candidate.id === organizationId)
-  if (organization?.trust.status === "changed" || organization?.trust.status === "unavailable") {
-    // The same check as an encrypting write, for its errors; the key itself isn't used.
-    await orgWriteKey(vault, organizationId)
-  }
+  // The same guardrail as an encrypting write (a changed key, a look-alike, the first write's confirmation); the key
+  // itself isn't used.
+  await orgWriteKey(vault, organizationId)
   const writable = new Set(writableCollections(vault, organizationId).map((collection) => collection.id))
   const locked = item.collectionIds.filter((id) => !writable.has(id))
   const chosen = [...new Set(collectionIds)].filter((id) => writable.has(id))

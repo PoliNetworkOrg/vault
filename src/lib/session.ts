@@ -272,22 +272,37 @@ export type SsoSignInResult =
   | TwoFactorRequired
   | { status: "needs-password"; account: NewSsoAccount }
 
-/** The account's email, from the access token Vaultwarden issued. Only read, never trusted for authorization. */
-function tokenEmail(accessToken: string): string {
+/** A string claim of the access token Vaultwarden issued. Only read, never trusted for authorization. */
+function tokenClaim(accessToken: string, claim: "email" | "sub"): string | null {
   const payload = accessToken.split(".")[1]
-  if (payload) {
-    try {
-      const base64 = payload
-        .replace(/-/g, "+")
-        .replace(/_/g, "/")
-        .padEnd(Math.ceil(payload.length / 4) * 4, "=")
-      const claims = JSON.parse(bytesToUtf8(base64ToBytes(base64))) as { email?: unknown }
-      if (typeof claims.email === "string" && claims.email) return claims.email
-    } catch (error) {
-      console.error(error)
-    }
+  if (!payload) return null
+  try {
+    const base64 = payload
+      .replace(/-/g, "+")
+      .replace(/_/g, "/")
+      .padEnd(Math.ceil(payload.length / 4) * 4, "=")
+    const claims = JSON.parse(bytesToUtf8(base64ToBytes(base64))) as Record<string, unknown>
+    const value = claims[claim]
+    return typeof value === "string" && value ? value : null
+  } catch (error) {
+    console.error(error)
+    return null
   }
-  throw new Error("The server's token doesn't say which account signed in")
+}
+
+/** The account's email, from the access token. */
+function tokenEmail(accessToken: string): string {
+  const email = tokenClaim(accessToken, "email")
+  if (!email) throw new Error("The server's token doesn't say which account signed in")
+  return email
+}
+
+/**
+ * The account's user id, from the access token's `sub`, as stock Bitwarden clients take it: the input of the account
+ * fingerprint phrase (`account-fingerprint.ts`). Like `profile.id`, the server chose it; it is never a storage key.
+ */
+export function getUserId(): string | null {
+  return stored ? tokenClaim(stored.accessToken, "sub") : null
 }
 
 /**

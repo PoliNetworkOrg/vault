@@ -138,6 +138,7 @@ const vault = () => ({
   organizations: [],
   collections: [],
   policies: [],
+  departedOrganizations: [],
 })
 
 /** Edits the password as the item form would, from the item as the server has it now. */

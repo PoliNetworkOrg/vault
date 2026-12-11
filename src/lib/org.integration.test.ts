@@ -19,7 +19,15 @@ import { type Vault, cipherKey, decryptVault, ownerKey } from "@/lib/vault/decry
 import { type ItemDraft, decryptDraft, emptyDraft } from "@/lib/vault/draft"
 import { HISTORY_FILE_NAME } from "@/lib/vault/history"
 import { createItem, deleteItemPermanently, trashItem, updateItem } from "@/lib/vault/mutations"
-import { OrgKeyChangedError } from "@/lib/vault/org-trust"
+import { orgWriteKey, setWriteConfirmer } from "@/lib/vault/org-guard"
+import {
+  OrgKeyChangedError,
+  OrgLookalikeError,
+  OrgWriteConfirmationError,
+  WriteCancelledError,
+  type WriteConfirmationRequest,
+} from "@/lib/vault/org-trust"
+import type { WriteConfirmation } from "@/lib/vault/org-trust-store"
 import { createOrgItem, shareItem, updateItemCollections } from "@/lib/vault/org-writes"
 import { itemAccess, personalOwnershipRestricted } from "@/lib/vault/organizations"
 import { vaultQuery } from "@/lib/vault/query"
@@ -128,6 +136,44 @@ async function withSwappedOrgKey(response: SyncResponse, userId: string): Promis
   }
 }
 
+/** A tampered server's sync with one more organization: a new id, the given name, a key of the server's own. */
+async function withInjectedOrg(response: SyncResponse, userId: string, name: string): Promise<SyncResponse> {
+  const { publicKey } = await authedFetch<{ publicKey: string }>(`/api/users/${userId}/public-key`)
+  const wrapped = node.publicEncrypt(
+    {
+      key: node.createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" }),
+      oaepHash: "sha1",
+    },
+    node.randomBytes(64)
+  )
+  const real = response.profile.organizations.find((entry) => entry.name === "PoliNetwork")!
+  return {
+    ...response,
+    profile: {
+      ...response.profile,
+      organizations: [
+        ...response.profile.organizations,
+        { ...real, id: node.randomUUID(), name, key: `4.${wrapped.toString("base64")}` },
+      ],
+    },
+  }
+}
+
+/** Records every request that changes something, while `run` runs. */
+async function sentDuring(run: () => Promise<void>): Promise<string[]> {
+  const sent: string[] = []
+  vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+    if (init?.method && init.method !== "GET") sent.push(`${init.method} ${input}`)
+    return serverFetch(input, init)
+  })
+  try {
+    await run()
+  } finally {
+    vi.stubGlobal("fetch", serverFetch)
+  }
+  return sent
+}
+
 /** The item's values as the item form would load them, with the key that reads it. */
 async function draftOf(vault: Vault, item: Vault["items"][number]): Promise<ItemDraft> {
   return decryptDraft(item.encrypted, await cipherKey(item.encrypted, await ownerKey(item.encrypted, vault, getKeys())))
@@ -142,13 +188,21 @@ async function editPassword(vault: Vault, id: string, password: string) {
 
 describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden server", () => {
   const created: string[] = []
+  /** The first-write confirmations asked, as the UI would show them; answered "I've compared it". */
+  const asked: WriteConfirmationRequest[] = []
+  const answerCompared = async (request: WriteConfirmationRequest): Promise<WriteConfirmation> => {
+    asked.push(request)
+    return "compared"
+  }
 
   beforeAll(() => {
     vi.stubGlobal("fetch", serverFetch)
     vi.stubGlobal("sessionStorage", storage())
     vi.stubGlobal("localStorage", storage())
+    setWriteConfirmer(answerCompared)
   })
   afterAll(async () => {
+    setWriteConfirmer(null)
     await signInAs(ownerEmail)
     // Deleting is trash first (`deleteItemPermanently` refuses anything else).
     for (const id of created) {
@@ -173,6 +227,131 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
     expect(itemAccess(bank, vault)).toMatchObject({ readOnly: false, passwordHidden: true })
     // Admins isn't shared with the member at all.
     expect(vault.items.some((item) => item.name === "Proxmox")).toBe(false)
+  })
+
+  it("asks before the first write to an organization on this device, and sends nothing without a yes", async () => {
+    await signInAs(ownerEmail)
+    const vault = await sync()
+    const organizationId = organization(vault).id
+    // Pinned on reading (its data verifies), but never confirmed for writing.
+    expect(organization(vault)).toMatchObject({ trust: { status: "trusted" }, confirmed: null, compared: false })
+    const owner = { organizationId, collectionIds: [collectionId(vault, "Social")] }
+    const draft = { ...emptyDraft(CipherType.SecureNote), name: "First write" }
+
+    // No one to ask (no UI): refused. The user cancels: refused. Neither sends anything.
+    let sent = await sentDuring(async () => {
+      setWriteConfirmer(null)
+      await expect(createOrgItem(draft, vault, owner)).rejects.toBeInstanceOf(OrgWriteConfirmationError)
+      setWriteConfirmer(async () => null)
+      await expect(createOrgItem(draft, vault, owner)).rejects.toBeInstanceOf(WriteCancelledError)
+      const existing = byName(vault, "Instagram")
+      const original = await draftOf(vault, existing)
+      await expect(updateItem(existing, original, { ...original, notes: "Never sent" }, vault)).rejects.toBeInstanceOf(
+        WriteCancelledError
+      )
+      await expect(updateItemCollections(existing, vault, [collectionId(vault, "Events")])).rejects.toBeInstanceOf(
+        WriteCancelledError
+      )
+    })
+    expect(sent).toEqual([])
+
+    // "Save without comparing": saved, recorded as not compared; the next write doesn't ask again.
+    const requests: WriteConfirmationRequest[] = []
+    setWriteConfirmer(async (request) => {
+      requests.push(request)
+      return "not-compared"
+    })
+    try {
+      const cipher = await createOrgItem(draft, vault, owner)
+      created.push(cipher.id)
+      expect(requests).toHaveLength(1)
+      expect(requests[0]).toMatchObject({ organizationId, name: "PoliNetwork", unverified: null })
+      expect(requests[0]?.words).toHaveLength(6)
+      const again = await createOrgItem({ ...draft, name: "Second write" }, vault, owner)
+      created.push(again.id)
+      expect(requests).toHaveLength(1)
+      expect(organization(await sync())).toMatchObject({ confirmed: "not-compared", compared: false })
+    } finally {
+      setWriteConfirmer(answerCompared)
+    }
+  })
+
+  it("keeps this device's trust when the server changes the account's user id", async () => {
+    await signInAs(ownerEmail)
+    const response = await authedFetch<SyncResponse>("/api/sync?excludeDomains=true")
+    const before = await decryptVault(response, getKeys())
+    expect(organization(before).confirmed).toBe("not-compared")
+
+    const renamed = await decryptVault(
+      { ...response, profile: { ...response.profile, id: node.randomUUID() } },
+      getKeys()
+    )
+    expect(organization(renamed)).toMatchObject({
+      trust: { status: "trusted" },
+      confirmed: "not-compared",
+      isNew: false,
+      lookalike: false,
+    })
+    expect(renamed.departedOrganizations).toEqual([])
+    // Writing still needs no new confirmation: nothing looks first-seen.
+    const count = asked.length
+    await expect(orgWriteKey(renamed, organization(renamed).id)).resolves.toBeTruthy()
+    expect(asked).toHaveLength(count)
+    // Records are kept under the account's namespace only, never under a user id.
+    expect(JSON.stringify(Object.keys(localStorage))).not.toContain(before.userId)
+  })
+
+  it("flags a new organization with a known organization's name, and blocks writes to it", async () => {
+    await signInAs(ownerEmail)
+    const response = await authedFetch<SyncResponse>("/api/sync?excludeDomains=true")
+    const vault = await decryptVault(response, getKeys())
+    const tampered = await decryptVault(await withInjectedOrg(response, vault.userId, "PoliNetwork"), getKeys())
+    const impostor = tampered.organizations.find(
+      (entry) => entry.name === "PoliNetwork" && entry.id !== organization(vault).id
+    )!
+    expect(impostor).toMatchObject({ isNew: true, lookalike: true, confirmed: null })
+    // The real one is untouched.
+    expect(tampered.organizations.find((entry) => entry.id === organization(vault).id)).toMatchObject({
+      isNew: false,
+      lookalike: false,
+      trust: { status: "trusted" },
+    })
+
+    const count = asked.length
+    const sent = await sentDuring(async () => {
+      await expect(orgWriteKey(tampered, impostor.id)).rejects.toBeInstanceOf(OrgLookalikeError)
+    })
+    expect(sent).toEqual([])
+    expect(asked).toHaveLength(count)
+
+    // A new organization with another name is announced, not blocked.
+    const other = await decryptVault(await withInjectedOrg(response, vault.userId, "Another association"), getKeys())
+    expect(other.organizations.find((entry) => entry.name === "Another association")).toMatchObject({
+      isNew: true,
+      lookalike: false,
+    })
+  })
+
+  it("flags an organization that disappears from the sync", async () => {
+    await signInAs(ownerEmail)
+    const response = await authedFetch<SyncResponse>("/api/sync?excludeDomains=true")
+    const vault = await decryptVault(response, getKeys())
+    const id = organization(vault).id
+    const hidden = await decryptVault(
+      {
+        ...response,
+        profile: {
+          ...response.profile,
+          organizations: response.profile.organizations.filter((entry) => entry.id !== id),
+        },
+      },
+      getKeys()
+    )
+    expect(hidden.departedOrganizations).toContainEqual({ id, name: "PoliNetwork" })
+    // Back in the next honest sync: no longer announced, its pin and confirmation intact.
+    const back = await sync()
+    expect(back.departedOrganizations.some((entry) => entry.id === id)).toBe(false)
+    expect(organization(back)).toMatchObject({ trust: { status: "trusted" }, confirmed: "not-compared" })
   })
 
   it("creates an item in a collection, readable by the other members of it", async () => {
