@@ -130,7 +130,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     in every place, for the move and the migrating edit. What the format can't rule out: every value of an item
     without its own key is under the user key, so the server can swap a text value of another such item (its
     password, its notes) into a shown place of this one. It is on screen, secrets behind Show, so the user can see it
-    before moving; items with keys of their own can't exchange values this way. The refusal never points to another
+    before moving (the move dialog asks the user to reveal them); items with keys of their own can't exchange values
+    this way. Nor can a history file be tied to a version: a server can serve an older history file of the same item
+    (`parseHistoryFile` checks only the item id), bringing back versions since pruned. Accepted: they are this item's
+    own past values, shown in its version history before a move. The refusal never points to another
     Bitwarden app as a way round: those move everything without these checks (`ANOTHER_APP`).
 - **Every item gets a key of its own.** New items, items moved into an organization and keyless items on their next
   edit get a 64-byte item key from `crypto.getRandomValues`, wrapped as a type 2 EncString under the owner's key (the

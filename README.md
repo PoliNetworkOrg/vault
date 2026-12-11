@@ -133,13 +133,16 @@ encryption, server version 2024.2.0 and later):
   belongs is shown as one that couldn't be decrypted, not as garbled characters. The client refuses to move an item
   holding a passkey (this client doesn't show passkeys), a linked field with a value, data of another item type, a
   value that isn't text, encrypted data anywhere the item view doesn't read (a property it doesn't know, or one
-  whose name only spells a known place, like `"login.password"`), or an attachment other than its own version history (checked by downloading it and reading
-  it as this item's history). It says the item can't be moved safely here, and doesn't suggest another Bitwarden
-  app as a way round: their move has none of these checks and hands the organization everything the item holds,
-  seen or not, so check such an item in that app first. What can't be ruled out is a text value swapped in from
-  another item without a key of its own (all their values are under the user key): another item's password in this
-  item's password field, or its notes in a hidden field. It is on screen, secrets behind Show: check an item,
-  revealing its secrets, before moving it.
+  whose name only spells a known place, like `"login.password"`), or an attachment other than its own version
+  history (checked by downloading it and reading it as this item's history). It says the item can't be moved safely
+  here, and doesn't suggest another Bitwarden app as a way round: their move has none of these checks and hands the
+  organization everything the item holds, seen or not, so moving it there is at your own risk. What can't be ruled
+  out is a text value swapped in from another item without a key of its own (all their values are under the user
+  key): another item's password in this item's password field, or its notes in a hidden field. It is on screen,
+  secrets behind Show: check an item, revealing its secrets, before moving it. The move dialog says so. Nor can the
+  client tell an older version history file of the same item from the current one: a server can serve one back, with
+  versions since pruned. Those are this item's own past values, which its version history shows before a move, so
+  nothing of another item's goes along.
 - Editing an item without a key gives it one, as current Bitwarden clients do: the edit is built as usual, then the
   whole item is encrypted again under a new key, its version history files are re-wrapped in the same request, and the
   new version history file is uploaded under the new key before the edit is sent. An item that can't be carried over

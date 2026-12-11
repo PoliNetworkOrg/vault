@@ -166,6 +166,8 @@ describe("the audit's proofs of concept (A-01)", () => {
       (await decryptCipher(harmless(userKey, { login: passkey.login, identity: ssn.identity }), user)).broken
     ).toBe(false)
     expect(await shareObstacle(passkey, user)).toMatch(/passkey/)
+    // Another app's move has none of these checks: never suggested as a safe way round.
+    expect(await shareObstacle(passkey, user)).toMatch(/another Bitwarden app .* at your own risk\.$/)
     expect(await shareObstacle(ssn, user)).toMatch(/another item type/)
     expect(await shareObstacle(linked, user)).toMatch(/linked field/)
     expect(await shareObstacle(all, user)).not.toBeNull()

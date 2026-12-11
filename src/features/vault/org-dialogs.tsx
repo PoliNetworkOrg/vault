@@ -88,10 +88,16 @@ export function ShareDialog({
         size="md"
         dismissOnBackdrop={false}
         description={
-          <p>
-            Everyone with access to the collections you choose will see this item and its version history, and members
-            who manage them can change it. Items can't be moved back to My vault.
-          </p>
+          <div className="flex flex-col gap-2">
+            <p>
+              Everyone with access to the collections you choose will see this item and its version history, and members
+              who manage them can change it. Items can't be moved back to My vault.
+            </p>
+            <p>
+              Before moving it, open the item and reveal its passwords and hidden fields: a compromised server could
+              have put another item's secret there.
+            </p>
+          </div>
         }
       >
         <form

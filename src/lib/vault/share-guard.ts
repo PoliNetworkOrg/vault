@@ -221,7 +221,7 @@ export type MoveInspection = { obstacle: string } | { obstacle: null; attachment
  */
 export const ANOTHER_APP =
   "It can't be moved safely here. Moving it with another Bitwarden app hands everything it holds to the " +
-  "organization, including what you can't see, so check the item there first."
+  "organization, including what you can't see, so moving it there is at your own risk."
 const SAFE_ID = /^[A-Za-z0-9-]{1,64}$/
 
 /** A refusal: thrown inside the checks, returned by `inspectMove`. The message names no value. */
