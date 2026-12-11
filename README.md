@@ -181,6 +181,21 @@ docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 ghcr.io/po
 Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`;
 see [Single sign-on](#single-sign-on).
 
+**Deploy a fixed build, and check where it came from.** `latest` moves with every push. Each build is also tagged
+`sha-<commit>` (the first seven characters of the commit it was built from), a tag that is never reused, and the
+workflow's summary lists the manifest's digest. Deploy by that tag or, better, by digest
+(`ghcr.io/polinetworkorg/vault@sha256:…`), and update deliberately. Every published image carries a signed build
+provenance attestation tying the digest to this repository's workflow and commit; check it before deploying:
+
+```sh
+gh attestation verify oci://ghcr.io/polinetworkorg/vault@sha256:<digest> -R PoliNetworkOrg/vault
+```
+
+The build itself is pinned too: the base images by digest, the workflows' actions by commit, and the dependencies by
+the lockfile. pnpm installs no package version published less than a week ago (`minimumReleaseAge` in
+`pnpm-workspace.yaml`), which keeps out most malicious releases, since they are usually found and pulled within days.
+Dependabot proposes the updates weekly, one grouped pull request per ecosystem, with the same one-week delay.
+
 **Served by Vaultwarden.** Build, then let Vaultwarden serve the output instead of its bundled web vault:
 
 ```sh

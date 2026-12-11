@@ -1,6 +1,7 @@
 # Builds the client and serves it with nginx, which also proxies the Vaultwarden API so the client stays same-origin.
 # The static build alone is in /usr/share/nginx/html, for serving it from Vaultwarden itself (WEB_VAULT_FOLDER).
-FROM node:24-slim AS builder
+# Base images are pinned by digest (Dependabot keeps them current): a tag can be moved to other contents.
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS builder
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -12,7 +13,7 @@ COPY . .
 ARG VITE_SSO_ONLY=true
 RUN VITE_SSO_ONLY=${VITE_SSO_ONLY} pnpm build
 
-FROM nginxinc/nginx-unprivileged:1.29-alpine AS runner
+FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS runner
 # Where the Vaultwarden server answers, without a trailing slash.
 ENV VAULTWARDEN_UPSTREAM=http://vaultwarden:80
 COPY docker/nginx/default.conf.template /etc/nginx/templates/default.conf.template

@@ -88,6 +88,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 
 - Tooling is Vite+ (`vp`): `pnpm check`, `pnpm typecheck` and `pnpm test` must pass. Import test helpers from
   `vite-plus/test`.
+- Pin what the build pulls in: base images by digest (`FROM image:tag@sha256:…`), actions by commit SHA with the
+  version in a comment, dependencies through the lockfile. Keep `minimumReleaseAge` in `pnpm-workspace.yaml`; a package
+  that must skip it goes in `minimumReleaseAgeExclude` with the reason. The published image keeps its immutable
+  `sha-<commit>` tag and its build provenance attestation (`.github/workflows/docker.yml`).
 - Every `catch` that handles an error logs it with `console.error(error)` unless the error is an expected user
   mistake (a wrong password).
 - Crypto changes need tests against an independent implementation (Node's `crypto`) and, for protocol changes,
