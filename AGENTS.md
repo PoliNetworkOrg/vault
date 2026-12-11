@@ -163,7 +163,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 - **History is an edit's companion, never a side door.** Version history is an encrypted attachment on the item,
   under the key that encrypts the item's edits (`keyFor` in `src/lib/vault/mutations.ts`, so through the guardrail for
   organizations). Keep the order in `updateItem`: upload the new history file, send the edit, then delete the old
-  files; a refused edit deletes the new file. Restores and Undo go through `updateItem` like any edit, so they need
+  files; a refused edit deletes the new file, and if that deletion fails, the file's id is kept in memory and its
+  deletion retried at the item's next edit or move (`removeOrphanedHistory`). Restores and Undo go through `updateItem` like any edit, so they need
   the same permissions (edit and see passwords) and the same key; reading history uses `readKeyFor` and never
   encrypts. Moving an item into an organization re-wraps its history files, checked to be this item's history, or
   refuses the move; the move dialog says the history goes along.

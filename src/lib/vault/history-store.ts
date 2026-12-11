@@ -251,7 +251,50 @@ export async function commitHistory(pending: PendingHistory): Promise<void> {
   }
 }
 
+/**
+ * History files this page uploaded for an edit that was refused and couldn't delete, by item id: retried at the
+ * item's next edit or move (`removeOrphanedHistory`). Memory only, and ids only. Such a file is under the item key the
+ * refused edit would have given the item, which never landed: no one can open it, and the move guard refuses an item
+ * holding it as an attachment it can't check, so the item would stay keyless and unmovable for good.
+ */
+const orphaned = new Map<string, Set<string>>()
+
 /** Step 3 after a refused edit: the new file goes, so no version claims a change that never happened. */
 export async function discardHistory(pending: PendingHistory): Promise<void> {
-  await deleteAttachment(pending.cipherId, pending.fileId).catch((error: unknown) => console.error(error))
+  try {
+    await deleteAttachment(pending.cipherId, pending.fileId)
+  } catch (error) {
+    console.error(error)
+    orphaned.set(pending.cipherId, (orphaned.get(pending.cipherId) ?? new Set()).add(pending.fileId))
+  }
+}
+
+/**
+ * Deletes, again, the history files of this item that `discardHistory` couldn't delete, where the server still lists
+ * them, and returns `attachments` without those now gone. Only ids this page uploaded itself and meant to delete are
+ * ever retried; one that still can't be deleted is tried again next time.
+ */
+export async function removeOrphanedHistory(
+  cipherId: string,
+  attachments: CipherAttachment[] | null | undefined
+): Promise<CipherAttachment[] | null | undefined> {
+  const ids = orphaned.get(cipherId)
+  if (!ids || !attachments) return attachments
+  const listed = new Set(attachments.map((attachment) => attachment.id))
+  const gone = new Set<string>()
+  for (const id of ids) {
+    if (!listed.has(id)) {
+      gone.add(id)
+      continue
+    }
+    try {
+      await deleteAttachment(cipherId, id)
+      gone.add(id)
+    } catch (error) {
+      console.error(error)
+    }
+  }
+  for (const id of gone) ids.delete(id)
+  if (ids.size === 0) orphaned.delete(cipherId)
+  return attachments.filter((attachment) => !gone.has(attachment.id))
 }

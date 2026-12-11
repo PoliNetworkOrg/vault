@@ -36,6 +36,7 @@ vi.mock("./item-key", async (original) => ({
   itemKeysEnabled: async () => false,
 }))
 vi.mock("./history-store", () => ({
+  removeOrphanedHistory: async (_id: string, attachments: unknown) => attachments,
   prepareHistory: async () => {
     throw new Error("No history in this test")
   },

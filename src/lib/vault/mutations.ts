@@ -139,10 +139,15 @@ export async function updateItem(
 ): Promise<SavedEdit> {
   if (!item.canEdit) throw new Error("You can't edit this item")
   const cipher = item.encrypted
-  const current = await authedFetch<Cipher>(cipherPath(cipher.id))
+  let current = await authedFetch<Cipher>(cipherPath(cipher.id))
   if (current.revisionDate !== cipher.revisionDate) throw new ConflictError()
 
   const keys = await writeKeysFor(cipher, vault)
+  // A history file an earlier refused edit left behind would keep the item from ever getting its own key.
+  current = {
+    ...current,
+    attachments: await (await historyStore()).removeOrphanedHistory(cipher.id, current.attachments),
+  }
   let body = await buildCipherRequest({
     draft,
     existing: { cipher, original },

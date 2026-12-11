@@ -46,6 +46,16 @@ async function checkRevision(item: VaultItem): Promise<Cipher> {
   return current
 }
 
+/**
+ * The item as the server has it now, after retrying the deletion of a history file a refused edit left behind
+ * (`removeOrphanedHistory`), which would otherwise refuse the move as an attachment the guard can't check.
+ */
+async function currentForMove(item: VaultItem): Promise<Cipher> {
+  const current = await checkRevision(item)
+  const { removeOrphanedHistory } = await import("./history-store")
+  return { ...current, attachments: await removeOrphanedHistory(item.id, current.attachments) }
+}
+
 function conflictOr(error: unknown): unknown {
   if (error instanceof ApiError && error.status === 400 && /out of date/i.test(error.message)) {
     return new ConflictError()
@@ -111,7 +121,7 @@ export async function shareItem(
   // A move the guard refuses stops before the first-write question: no phrase to compare, no confirmation recorded,
   // for a write that won't happen. It looks at the attachments the server lists now, which the vault's copy may
   // lack; `buildShareRequest` checks again, on the item it re-encrypts.
-  const before = await checkRevision(item)
+  const before = await currentForMove(item)
   const obstacle = await shareObstacle(
     { ...item.encrypted, attachments: before.attachments ?? null },
     getKeys().userKey,
@@ -119,7 +129,7 @@ export async function shareItem(
   )
   if (obstacle) throw new ShareRefusedError(obstacle)
   const orgKey = await orgWriteKey(vault, owner.organizationId)
-  const current = await checkRevision(item)
+  const current = await currentForMove(item)
   const itemKey = (await itemKeysEnabled()) ? await newItemKey(orgKey) : null
   const body = await buildShareRequest({
     cipher: { ...item.encrypted, attachments: current.attachments ?? null },

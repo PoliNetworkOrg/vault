@@ -328,6 +328,40 @@ describe("an edit that gives an item its own key", () => {
     expect((await versions()).map((entry) => entry.snapshot.login?.password)).toEqual(["v1"])
   })
 
+  it("deletes the history file a refused edit couldn't, at the next edit, which then gives the item its key", async () => {
+    await editPassword("v2")
+    upgrade()
+    server.putMode = "refuse"
+    const handle = server.handle.bind(server)
+    let deletesFail = true
+    server.handle = async (path, init) => {
+      if (init?.method === "DELETE" && deletesFail) throw new TypeError("Failed to fetch")
+      return handle(path, init)
+    }
+    const errors = console.error
+    console.error = () => undefined
+    try {
+      await expect(editPassword("v3")).rejects.toBeInstanceOf(ConflictError)
+    } finally {
+      console.error = errors
+    }
+    // Left behind: a file under the item key the refused edit would have given the item, which no one can open.
+    expect(historyFiles()).toHaveLength(2)
+    expect(server.cipher.key).toBeFalsy()
+
+    server.putMode = "ok"
+    deletesFail = false
+    server.calls = []
+    await editPassword("v3")
+    expect(server.calls.filter((call) => !call.startsWith("GET"))[0]).toBe("DELETE /api/ciphers/:id/attachment/:file")
+    expect(server.cipher.key).toBeTruthy()
+    const itemKey = await cipherKey(server.cipher, userKey)
+    expect(historyFiles()).toHaveLength(1)
+    expect((await loadHistory(server.cipher, itemKey)).versions.map((entry) => entry.snapshot.login?.password)).toEqual(
+      ["v2", "v1"]
+    )
+  })
+
   /**
    * Two websites: a genuine one with its checksum, and the item's password, which the server moved into a second
    * website without a checksum (F3). Both under the user key, as on any item without a key of its own.
