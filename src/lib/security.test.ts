@@ -47,7 +47,7 @@ function login(uri: string, extra: Partial<VaultItem> = {}): VaultItem {
     revisionDate: "2026-12-01T10:00:00Z",
     deletedDate: null,
     broken: false,
-    login: { username: "someone", password: "hunter2", totp: "JBSWY3DPEHPK3PXP", uris: [uri] },
+    login: { username: "someone", password: "hunter2", totp: "JBSWY3DPEHPK3PXP", uris: [uri], uriVerified: [true] },
     card: null,
     identity: null,
     sshKey: null,

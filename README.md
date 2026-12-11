@@ -31,7 +31,9 @@ same model:
   organization the vault opens on it, and each device remembers the last place. Search covers the current place and
   widens to everything in one click. Rows and items show where an item lives and what the account may do with it.
 - Item details as labelled rows: click a value to copy it (a toast says when the clipboard clears), reveal hidden
-  values on request, show a password in large type, live TOTP codes and website icons.
+  values on request, show a password in large type, live TOTP codes and website icons. Icons are fetched only for
+  websites whose checksum verifies, so a server can't learn a value by moving it into the website; a website whose
+  checksum doesn't match is hidden, as in Bitwarden's apps.
 - Keyboard first: ↑/↓ and Enter in the list, `/` to search, Esc to go back, ⌘K / Ctrl+K for a command palette over
   items, filters and actions, and `?` for the list of shortcuts.
 - Copied values are cleared from the clipboard after a delay (1 minute by default, adjustable per browser in

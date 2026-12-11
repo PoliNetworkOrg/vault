@@ -2,6 +2,8 @@ import { type Cipher, CipherType, type IdentityField, identityFields } from "@/l
 import { decryptOptional, decryptString } from "@/lib/crypto/enc-string"
 import type { SymmetricKey } from "@/lib/crypto/symmetric-key"
 
+import { decryptUri } from "./uri-checksum"
+
 /**
  * The editable, decrypted form of an item. It lives only in the form's React state: never in storage, the URL or the
  * query cache, so locking (which unmounts the vault page) discards it.
@@ -105,9 +107,13 @@ export async function decryptDraft(cipher: Cipher, key: SymmetricKey): Promise<I
     decryptString(cipher.name, key),
     text(cipher.notes),
     Promise.all([text(login?.username), text(login?.password), text(login?.totp)]),
+    // A website whose checksum is invalid is left out, as in the item view (`uri-checksum.ts`), so saving drops it.
     Promise.all(
-      (login?.uris ?? []).map(async (entry, source) => ({ id: draftId(), value: await text(entry.uri), source }))
-    ),
+      (login?.uris ?? []).map(async (entry, source): Promise<UriDraft | null> => {
+        const { uri, integrity } = await decryptUri(entry, key)
+        return integrity === "invalid" ? null : { id: draftId(), value: uri ?? "", source }
+      })
+    ).then((entries) => entries.filter((entry): entry is UriDraft => entry !== null)),
     Promise.all([
       text(card?.cardholderName),
       text(card?.brand),

@@ -22,7 +22,12 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   out of reach of the query cache's clearing. Loaders only warm the query cache (`src/routes/vault.tsx`).
 - **Decrypted values never shape a request.** EncStrings are not bound to their field, so a malicious server can swap
   an item's encrypted password into its website. Anything sent to the server that derives from decrypted data must
-  go through a guard like `iconHost` (`src/lib/vault/filter.ts`). Error messages carry no secret material.
+  go through a guard like `iconHost` (`src/lib/vault/filter.ts`). Error messages carry no secret material. A
+  website reaches the icon service only when its `uriChecksum` is present and verifies under the key that decrypts the
+  item (`src/lib/vault/uri-checksum.ts`): the server can't forge one for a value it moved there. A website whose
+  checksum is invalid is dropped from the view and the draft; one without a checksum is shown but never sent. Every
+  website this client writes gets a fresh checksum, and an unchanged website keeps its stored entry: never compute a
+  checksum for a value the user didn't type, which would vouch for a moved one.
 - **Verify before decrypting.** Type 2 EncStrings are MAC-checked before decryption; unauthenticated type 0 values are
   refused under any key with a MAC key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
   (KDF settings come from the server before sign-in). Every key is 64 bytes, the user key included: a type 0 protected
