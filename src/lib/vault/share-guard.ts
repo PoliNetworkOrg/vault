@@ -303,29 +303,78 @@ function hasControlCharacters(text: string): boolean {
   return false
 }
 
+/** A line break of any kind: the item's name is one line in every view, so a name holding one is never fully shown. */
+const LINE_BREAK = /[\n\r\u0085\u2028\u2029]/
+
+/** What the user calls the place at `path`, for a refusal that says where to look. */
+function placeName(path: ItemPath): string {
+  const [top, second] = path
+  switch (top) {
+    case "name":
+      return "name"
+    case "notes":
+      return "notes"
+    case "login":
+      if (second === "username") return "username"
+      if (second === "password") return "password"
+      if (second === "totp") return "authenticator key"
+      return "websites"
+    case "fields":
+      return path[2] === "name" ? "custom field names" : "custom fields"
+    case "passwordHistory":
+      return "password history"
+    case "card":
+      return "card details"
+    case "identity":
+      return "identity details"
+    case "sshKey":
+      return "SSH key"
+    default:
+      return "data"
+  }
+}
+
 /**
  * Every `shown` value of the item, decrypted once with the item's key, MAC verified, and decoded as strict UTF-8
- * text without control characters (other than tab and line breaks). The view decodes for display, so a value that
- * isn't text (the account's private key, another item's key) would be shown as replacement characters, if at all,
- * while the move re-encrypts its bytes. Returns the texts by EncString, for `checkValues`.
+ * text without control characters (other than tab and line breaks), and a name without line breaks. The view decodes
+ * for display, so a value that isn't text (the account's private key, another item's key) would be shown as
+ * replacement characters, if at all, while the move re-encrypts its bytes; and it shows the name on one line, clamped,
+ * so a name with line breaks could carry more than is on screen. Returns the texts by EncString, for `checkValues`.
  */
 async function checkShown(subject: MoveSubject, itemKey: SymmetricKey): Promise<Map<string, string>> {
-  const values = new Set(encStrings(subject).flatMap(([path, value]) => (ruleAt(path) === "shown" ? [value] : [])))
+  const places = encStrings(subject).filter(([path]) => ruleAt(path) === "shown")
   const notText = new Obstacle(
     `Part of this item isn't text where the item view shows text, so it may hold data you can't see. ${ANOTHER_APP}`
   )
-  const texts = new Map<string, string>()
-  await Promise.all(
-    [...values].map(async (value) => {
-      let text: string
-      try {
-        text = await decryptString(value, itemKey)
-      } catch (error) {
+  const decrypted = new Map<string, Promise<string>>()
+  const open = (value: string) => {
+    let text = decrypted.get(value)
+    if (!text) {
+      text = decryptString(value, itemKey).catch((error: unknown) => {
         // Not logged: the error says only that the value isn't text.
         if (error instanceof NotTextError) throw notText
         throw error
+      })
+      decrypted.set(value, text)
+    }
+    return text
+  }
+  const texts = new Map<string, string>()
+  await Promise.all(
+    places.map(async ([path, value]) => {
+      const text = await open(value)
+      if (hasControlCharacters(text)) {
+        throw new Obstacle(
+          `This item's ${placeName(path)} contains control characters, for example from text pasted from a ` +
+            "document. Edit the item to remove them, then move it."
+        )
       }
-      if (hasControlCharacters(text)) throw notText
+      if (path.length === 1 && path[0] === "name" && LINE_BREAK.test(text)) {
+        throw new Obstacle(
+          "This item's name has a line break, so the item view can't show all of it. Edit the name to one line, " +
+            "then move the item."
+        )
+      }
       texts.set(value, text)
     })
   )

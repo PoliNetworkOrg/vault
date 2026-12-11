@@ -469,13 +469,24 @@ describe("the move policy (A-01)", () => {
     expect(await migrates(cipher, user)).toBe(false)
   })
 
+  // Every C0 control character but tab, line feed and carriage return, each on its own (NUL alone included).
+  const controlCharacters = Array.from({ length: 0x20 }, (_, code) => String.fromCharCode(code)).filter(
+    (character) => !"\t\n\r".includes(character)
+  )
+
   it.each(paths.filter(([, rule]) => rule === "shown"))(
-    "refuses %s holding control characters, for the move and the migrating edit",
+    "refuses %s holding any one control character, naming the place, for the move and the migrating edit",
     async (path) => {
       const { userKey, user } = await keys()
-      const cipher = itemWith(path, encrypt("JBSWY3DP\u0000\u001bEHPK3PXP", userKey), userKey)
-      expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/isn't text/)
-      expect(await migrates(cipher, user)).toBe(false)
+      expect(controlCharacters).toHaveLength(29)
+      for (const character of controlCharacters) {
+        const cipher = itemWith(path, encrypt(`JBSWY3DP${character}EHPK3PXP`, userKey), userKey)
+        const obstacle = await shareObstacle(cipher, user, noDownloads)
+        expect(obstacle).toMatch(/contains control characters, for example from text pasted from a document/)
+        expect(obstacle).toMatch(/remove them/)
+        expect(obstacle).not.toMatch(/isn't text/)
+        expect(await migrates(cipher, user)).toBe(false)
+      }
     }
   )
 
@@ -516,6 +527,43 @@ describe("the move policy (A-01)", () => {
   )
 })
 
+describe("refusals that say what to fix (C-1, C-2)", () => {
+  it.each([
+    ["name", "name"],
+    ["notes", "notes"],
+    ["login.password", "password"],
+    ["login.totp", "authenticator key"],
+    ["fields[].value", "custom fields"],
+    ["passwordHistory[].password", "password history"],
+    ["card.number", "card details"],
+    ["identity.ssn", "identity details"],
+    ["sshKey.privateKey", "SSH key"],
+  ])("names %s as the %s holding control characters", async (path, place) => {
+    const { userKey, user } = await keys()
+    const cipher = itemWith(path, encrypt("JBSWY3DP\u000bEHPK3PXP", userKey), userKey)
+    expect(await shareObstacle(cipher, user, noDownloads)).toMatch(new RegExp(`^This item's ${place} contains`))
+  })
+
+  it("keeps binary values apart: they aren't text, whatever the place", async () => {
+    const { userKey, user } = await keys()
+    const cipher = itemWith("notes", foreign(userKey), userKey)
+    expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/isn't text/)
+  })
+
+  it.each(["\n", "\r", "\r\n", "\u0085", "\u2028", "\u2029"])(
+    "refuses a name holding the line break %j, which the view clamps, and allows it in notes",
+    async (lineBreak) => {
+      const { userKey, user } = await keys()
+      const named = harmless(userKey, { name: encrypt(`Shared wifi${lineBreak}PIN 4921`, userKey) })
+      expect(await shareObstacle(named, user, noDownloads)).toMatch(/name has a line break/)
+      expect(await migrates(named, user)).toBe(false)
+      const noted = harmless(userKey, { notes: encrypt(`first${lineBreak}second\tthird`, userKey) })
+      expect(await shareObstacle(noted, user, noDownloads)).toBeNull()
+      expect(await migrates(noted, user)).toBe(true)
+    }
+  )
+})
+
 describe("values checked by kind", () => {
   it("accepts an item's own key, verification code key, checksums, yes/no and linked fields", async () => {
     const { userKey, user } = await keys()
@@ -538,6 +586,18 @@ describe("values checked by kind", () => {
     expect(await shareObstacle(cipher, user, noDownloads)).toBeNull()
     expect(await rendered(cipher, user)).toContain("Linked to Username")
   })
+
+  it.each(["not a key!", "otpauth://totp/Bank:alice?issuer=Bank", "steam://!!"])(
+    "refuses an authenticator key that is text but doesn't parse: %s",
+    async (secret) => {
+      const { userKey, user } = await keys()
+      const cipher = harmless(userKey, {
+        login: { username: null, password: null, totp: encrypt(secret, userKey), uris: null },
+      })
+      expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/authenticator key isn't one this app can read/)
+      expect(await migrates(cipher, user)).toBe(false)
+    }
+  )
 
   it("refuses a yes/no field holding anything but true or false", async () => {
     const { userKey, user } = await keys()

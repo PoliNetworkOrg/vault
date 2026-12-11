@@ -99,7 +99,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     (`src/lib/vault/share-guard.ts`) runs first in `shareItem`, `buildShareRequest` and `migrateToItemKey`. Every place
     a change of key re-encrypts is in `movePolicy`, as `shown` (the item view shows it, secrets behind Show, the
     authenticator key included, and it decodes as text: strict UTF-8 without control characters other than tab and
-    line breaks, decrypted once in `checkShown`), `checked` (it must decrypt to its kind: a 64-byte item key, a
+    line breaks, and a name on one line, since the view clamps it; decrypted once in `checkShown`, whose refusals name
+    the place and say what to fix, apart from binary values, which aren't text at all), `checked` (it must decrypt to its kind: a 64-byte item key, a
     checksum that matches; the authenticator key must also parse and a yes/no field be "true" or "false"),
     `replaced` or `refused` (passkeys, which this client doesn't show). Places are paths of segments, matched segment
     by segment, never joined into one string: a property the server names `"login.password"` is not the password

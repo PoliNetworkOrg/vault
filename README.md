@@ -126,7 +126,8 @@ encryption, server version 2024.2.0 and later):
   place, so a malicious server could put another value encrypted under the same key (another item's key, the
   account's private key) where this client doesn't show it, or where it shows only a mask, and read it back after
   the move. So every value a move re-encrypts is either shown in the item view, and decodes as text (strict UTF-8,
-  no control characters but tabs and line breaks: keys are binary), or checked to be of its kind (an item key of 64
+  no control characters but tabs and line breaks: keys are binary; the name on one line, as the view shows it), or
+  checked to be of its kind (an item key of 64
   bytes, a website checksum that matches). The authenticator key is shown too, behind Show, and must also parse; a
   yes/no field must be yes or no. The view reads text just as strictly: an item holding binary data where text
   belongs is shown as one that couldn't be decrypted, not as garbled characters. The client refuses to move an item
