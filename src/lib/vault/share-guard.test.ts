@@ -869,6 +869,27 @@ describe("items of a type this app doesn't show (F-2)", () => {
   // A newer server's bank account, driver's license or passport, and anything else that isn't a type this app shows.
   const types: unknown[] = [0, 6, 7, 8, 9, -1, 1.5, null, true, "1", [1]]
 
+  it.each([6, 7, 8, 42])("shows an item of type %i as unsupported, opening only its name", async (type) => {
+    const { userKey, user } = await keys()
+    const secret = "account number 1234"
+    const cipher = harmless(userKey, {
+      type,
+      login: null,
+      name: encrypt("Bank", userKey),
+      notes: encrypt(secret, userKey),
+      bankAccount: { accountNumber: encrypt(secret, userKey) },
+      fields: [{ type: FieldType.Text, name: encrypt("PIN", userKey), value: encrypt(secret, userKey) }],
+    })
+    const item = await decryptCipher(cipher, user)
+    expect(item).toMatchObject({ name: "Bank", unsupported: true, broken: false, notes: null, fields: [] })
+    expect(item).toMatchObject({ canEdit: false, canDelete: false, canRestore: false })
+    const view = await rendered(cipher, user)
+    expect(view).toContain("Bank")
+    expect(view).toContain("Unsupported item")
+    expect(view).toContain("can&#x27;t show yet")
+    expect(view).not.toContain(secret)
+  })
+
   it.each(types)("refuses to move or re-key an item of type %j", async (type) => {
     const { userKey, user, org } = await keys()
     const cipher = harmless(userKey, { type, login: null, notes: encrypt("notes", userKey) })

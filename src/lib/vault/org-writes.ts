@@ -115,6 +115,7 @@ export async function shareItem(
 ): Promise<Cipher> {
   if (item.organizationId) throw new UserFacingError("This item already belongs to an organization.")
   if (item.broken) throw new UserFacingError("This item couldn't be decrypted, so it can't be moved.")
+  if (item.unsupported) throw new UserFacingError("This app can't show this type of item, so it can't move it.")
   const collectionIds = checkCollections(vault, owner.organizationId, owner.collectionIds)
   // The guard downloads the item's history files once; the second check reads them from here.
   const readAttachment = memoizedReader()

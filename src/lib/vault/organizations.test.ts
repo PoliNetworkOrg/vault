@@ -5,6 +5,8 @@ import { CipherType, OrganizationRole, PolicyType } from "@/lib/api/types"
 import type { Vault, VaultCollection, VaultItem, VaultOrganization } from "./decrypt"
 import { filterCounts, matchesFilter } from "./filter"
 import {
+  canEditHere,
+  canShare,
   collectionTree,
   confirmedHere,
   defaultOwner,
@@ -57,6 +59,7 @@ function item(id: string, overrides: Partial<VaultItem> = {}): VaultItem {
     revisionDate: "2026-12-01T00:00:00Z",
     deletedDate: null,
     broken: false,
+    unsupported: false,
     login: null,
     card: null,
     identity: null,
@@ -250,5 +253,32 @@ describe("itemAccess", () => {
     })
     expect(itemLocation(item("p"), vault(OrganizationRole.User))).toBeNull()
     expect(writableCollections({ collections }, "org").map((entry) => entry.id)).not.toContain("social")
+  })
+})
+
+describe("items of a type this app doesn't show (F-2)", () => {
+  const vault = {
+    organizations: [organization(OrganizationRole.Admin)],
+    collections,
+    policies: [],
+  } as unknown as Vault
+
+  it("offer no edit, move or collection change, whatever the server allows", () => {
+    // Even with every flag the server can set, and an admin's manage access.
+    const shared = item("bank", {
+      type: 7 as CipherType,
+      unsupported: true,
+      organizationId: "org",
+      collectionIds: ["ig"],
+    })
+    expect(canEditHere(shared, vault)).toBe(false)
+    expect(itemAccess(shared, vault).canEditCollections).toBe(false)
+    const personal = item("passport", { type: 8 as CipherType, unsupported: true })
+    expect(canEditHere(personal, vault)).toBe(false)
+    expect(canShare(personal, vault)).toBe(false)
+    // The same items of a known type: the gates are what refuses.
+    expect(canEditHere({ ...shared, unsupported: false }, vault)).toBe(true)
+    expect(itemAccess({ ...shared, unsupported: false }, vault).canEditCollections).toBe(true)
+    expect(canShare({ ...personal, unsupported: false }, vault)).toBe(true)
   })
 })
