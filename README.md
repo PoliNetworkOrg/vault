@@ -198,6 +198,21 @@ as a big-endian number and turned into five words of the same EFF large wordlist
 significant end, joined with `-`. The user id is the access token's `sub`. A known-answer test checks it against
 `bw get fingerprint me` from the official Bitwarden CLI.
 
+**What the phrase does and doesn't prove.** It has about 64.6 bits, but both sides take the user id from the server:
+this client from the token's `sub`, the admin's client from the member list. A server that wants an organization's
+key can keep a key pair of its own and search two lists at once (user ids under the member's real key, user ids
+under its own) until two phrases match: about 2^33 tries, hours on one computer. It then gives one id to the member
+and the other to the admin, the phrases match, and the admin wraps the organization key to the server's key. This is
+Bitwarden's format, and Bitwarden's weakness too; the phrase resists a substituted key only if the user id was fixed
+before the key pair existed.
+
+So this client pins the `sub` on each device (`src/lib/vault/account-trust.ts`, in the trust book, as an HMAC under the
+pin key): at set-password for an account single sign-on creates (that token is issued before the key pair exists, so
+matching then needs a search against one fixed phrase, about 2^64), otherwise at the first unlock on the device.
+Settings shows the phrase only while the current token's `sub` equals the pin, and a warning instead when it differs
+or nothing is pinned. An admin should confirm a member only with the phrase read from a device that shows it, ideally
+the one the account was created on.
+
 ## Development
 
 You need Node 24.7 or later, pnpm 10 (`corepack enable`) and, for a local server, Docker.

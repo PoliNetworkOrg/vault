@@ -186,7 +186,7 @@ export function observe(
     if (record.seen === "known" || record.seen === "new") record.seen = "gone"
     if (record.seen === "gone") departed.push({ id, name: names.get(id) ?? null })
   }
-  return { book: { orgs }, organizations, departed, renamed }
+  return { book: { ...book, orgs }, organizations, departed, renamed }
 }
 
 /**

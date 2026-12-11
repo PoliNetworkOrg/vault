@@ -21,6 +21,8 @@ import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
  * - `lookalike`: it appeared with the same name as an organization this device already knew. Writes stay blocked
  *   until the user reviews it.
  *
+ * Beside the organizations, `account` pins the account's user id (`account-trust.ts`).
+ *
  * **Missing records.** The server can make storage disappear (a `Clear-Site-Data` header where the client shares its
  * origin, or simply by serving the client). A missing record therefore never means trusted: it is a first sighting,
  * and the first write still asks for a confirmation with the fingerprint phrase.
@@ -38,8 +40,19 @@ export interface OrgRecord {
   lookalike: boolean
 }
 
+/** How the account's user id came to be pinned (`account-trust.ts`). */
+export type AccountPinOrigin = "set-password" | "first-unlock"
+
+export interface AccountPin {
+  /** `HMAC(pinKey, label ‖ sub)` of the access token's `sub`. */
+  pin: string
+  origin: AccountPinOrigin
+}
+
 export interface TrustBook {
   orgs: Record<string, OrgRecord>
+  /** The account's user id as this device first saw it (`account-trust.ts`); absent until then. */
+  account?: AccountPin | null
 }
 
 const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
@@ -78,6 +91,14 @@ function parseRecord(value: unknown): OrgRecord | null {
   }
 }
 
+function parseAccountPin(value: unknown): AccountPin | null {
+  if (value === null || typeof value !== "object") return null
+  const entry = value as Record<string, unknown>
+  if (typeof entry.pin !== "string" || !entry.pin) return null
+  if (entry.origin !== "set-password" && entry.origin !== "first-unlock") return null
+  return { pin: entry.pin, origin: entry.origin }
+}
+
 /** Parses a stored book. Damaged records are dropped (a first sighting again, never trusted); damaged JSON is none. */
 export function parseBook(stored: string | null): TrustBook | null {
   if (!stored) return null
@@ -91,7 +112,8 @@ export function parseBook(stored: string | null): TrustBook | null {
       const record = parseRecord(value)
       if (record) orgs[id] = record
     }
-    return { orgs }
+    const account = parseAccountPin("account" in parsed ? parsed.account : null)
+    return account ? { orgs, account } : { orgs }
   } catch (error) {
     console.error(error)
     return null
@@ -109,7 +131,7 @@ export function serializeBook(book: TrustBook): string {
       ...(record.lookalike && { lookalike: true }),
     }
   }
-  return JSON.stringify({ v: 1, orgs })
+  return JSON.stringify({ v: 1, orgs, ...(book.account && { account: book.account }) })
 }
 
 /** A pin record of the old layout: the bare pin, or `{"pin":…,"compared":true}`. Anything else is none. */

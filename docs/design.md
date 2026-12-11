@@ -470,7 +470,10 @@ template: one column, 640px max, `SectionSettings` cards, 20px padding, the dest
 │ │ ┌──────────────────────────────────────────────────────┐ │ │
 │ │ │ unfailing-spearman-hardwired-depth-rage              │ │ │ Phrase: DM Mono 15, bordered --pn-surface
 │ │ └──────────────────────────────────────────────────────┘ │ │
-│ │                                         [⧉ Copy phrase]  │ │ ghost sm; skeleton while it loads
+│ │                                         [⧉ Copy phrase]  │ │ ghost sm; skeleton while it loads. In
+│ │                                                          │ │ place of phrase and button, an InlineAlert when
+│ │                                                          │ │ the token's user id isn't the one pinned on this
+│ │                                                          │ │ device (changed, or nothing pinned)
 │ └──────────────────────────────────────────────────────────┘ │
 │ ┌──────────────────────────────────────────────────────────┐ │
 │ │ Organizations                                            │ │ only with organizations

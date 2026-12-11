@@ -116,7 +116,11 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   (`src/lib/crypto/account-fingerprint.ts`) is what an admin compares before confirming a member, in any Bitwarden
   client: `HKDF-Expand(SHA-256(spki), utf8(userId), 32)`, five EFF words. The public key is derived from the decrypted
   private key, never taken from the server; the user id is the access token's `sub` (`getUserId`). Keep the
-  known-answer test against the stock CLI passing.
+  known-answer test against the stock CLI passing. The phrase resists a substituted key only with a user id the
+  server couldn't choose afterwards: the `sub` is pinned in the trust book at set-password or the first unlock
+  (`pinAccountId`, `src/lib/vault/account-trust.ts`), never moved by a later sighting, and the phrase is shown only
+  while `checkAccountId` says the current `sub` is the pinned one. Never claim the phrase defeats a server that
+  chooses user ids.
 - **History is an edit's companion, never a side door.** Version history is an encrypted attachment on the item,
   under the key that encrypts the item's edits (`keyFor` in `src/lib/vault/mutations.ts`, so through the guardrail for
   organizations). Keep the order in `updateItem`: upload the new history file, send the edit, then delete the old

@@ -27,7 +27,9 @@ import {
   ssoRedirectUri,
   takeSsoFlow,
 } from "@/lib/sso"
+import { pinAccountId } from "@/lib/vault/account-trust"
 import { derivePinKey } from "@/lib/vault/org-trust"
+import type { AccountPinOrigin } from "@/lib/vault/org-trust-store"
 
 /**
  * What survives a reload, in sessionStorage (gone when the tab closes): tokens and the account's keys *as the server
@@ -128,15 +130,31 @@ export class WrongPasswordError extends Error {
   }
 }
 
+/**
+ * Pins the token's `sub` as the account's user id on this device, the first time it is seen with the account's keys
+ * (`account-trust.ts`). Best effort: without the pin, Settings withholds the fingerprint phrase.
+ */
+async function pinUserId(opened: UnlockedKeys, accessToken: string, origin: AccountPinOrigin): Promise<void> {
+  const sub = tokenClaim(accessToken, "sub")
+  if (!opened.pinKey || !sub) return
+  try {
+    await pinAccountId(opened.pinKey, sub, origin)
+  } catch (error) {
+    console.error(error)
+  }
+}
+
 export async function unlock(password: string): Promise<void> {
   if (!stored) throw new Error("Not signed in")
-  const masterKey = await deriveMasterKey(password, stored.email, stored.kdf)
+  const session = stored
+  const masterKey = await deriveMasterKey(password, session.email, session.kdf)
   try {
-    keys = await openKeys(stored, masterKey, password)
+    keys = await openKeys(session, masterKey, password)
   } catch (error) {
     if (error instanceof DecryptionError) throw new WrongPasswordError()
     throw error
   }
+  await pinUserId(keys, session.accessToken, "first-unlock")
   emit()
 }
 
@@ -242,6 +260,7 @@ export async function completeSignIn(attempt: SignInAttempt, twoFactor?: TwoFact
     protectedPrivateKey: token.privateKey ?? null,
   }
   const opened = await openKeys(session, attempt.masterKey, attempt.password)
+  await pinUserId(opened, session.accessToken, "first-unlock")
   stored = session
   keys = opened
   writeStorage(session)
@@ -317,7 +336,8 @@ function tokenEmail(accessToken: string): string {
 
 /**
  * The account's user id, from the access token's `sub`, as stock Bitwarden clients take it: the input of the account
- * fingerprint phrase (`account-fingerprint.ts`). Like `profile.id`, the server chose it; it is never a storage key.
+ * fingerprint phrase (`account-fingerprint.ts`). Like `profile.id`, the server chose it; it is never a storage key, and
+ * the phrase is shown only while it equals the id pinned on this device (`account-trust.ts`).
  */
 export function getUserId(): string | null {
   return stored ? tokenClaim(stored.accessToken, "sub") : null
@@ -402,6 +422,8 @@ export async function setSsoMasterPassword(
     protectedPrivateKey: generated.protectedPrivateKey,
   }
   const opened = await openKeys(session, generated.masterKey, password)
+  // This token was issued before the key pair existed: its `sub` couldn't be chosen to match the key.
+  await pinUserId(opened, session.accessToken, "set-password")
   stored = session
   keys = opened
   writeStorage(session)

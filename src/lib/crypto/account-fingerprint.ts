@@ -4,8 +4,14 @@ import { loadWordlist } from "./fingerprint"
 /**
  * The account's fingerprint phrase, exactly as every stock Bitwarden client shows it ("Your fingerprint phrase" in
  * account settings): an organization admin who confirms a member compares the phrase their client computes from the
- * member's public key with the one the member reads here. A server that substituted the member's public key (to
- * receive the organization key itself) can't make the phrases match.
+ * member's public key with the one the member reads here.
+ *
+ * What it resists: a server that substituted the member's public key can't make the phrases match **only if the user
+ * id is fixed before the key pair exists**. Both sides take the user id from the server, so a server free to choose
+ * it for each side can search two lists (ids under the real key, ids under its own) for a match: about 2^33 HMACs for
+ * these ~64.6 bits, hours on one core. This is Bitwarden's format and Bitwarden's weakness too. Settings therefore
+ * shows the phrase only while the token's `sub` equals the one pinned on this device (`account-trust.ts`), which
+ * leaves the server a single-target search (about 2^64) when the pin was taken at set-password.
  *
  * Algorithm (bitwarden/clients `legacy-compat-key.service.ts` `getFingerprint` and `hashPhrase`; bitwarden/sdk-internal
  * `bitwarden-crypto/src/fingerprint.rs`):

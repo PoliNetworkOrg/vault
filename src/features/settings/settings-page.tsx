@@ -30,6 +30,7 @@ import { setSingleKeyShortcuts, useSingleKeyShortcuts } from "@/lib/preferences"
 import { WrongPasswordError, getEmail, getKeys, getUserId, signOut, signOutEverywhere } from "@/lib/session"
 import { THEME_PREFERENCES, setThemePreference, themeLabels, useThemePreference } from "@/lib/theme"
 import { toast } from "@/lib/toast"
+import { checkAccountId } from "@/lib/vault/account-trust"
 import type { VaultOrganization } from "@/lib/vault/decrypt"
 import { vaultQuery } from "@/lib/vault/query"
 
@@ -54,25 +55,36 @@ function keyStatus(organization: VaultOrganization): string {
 
 /**
  * The account's fingerprint phrase, as every Bitwarden app shows it (`account-fingerprint.ts`), computed from the
- * private key this device opened. An admin confirming the user into an organization compares it.
+ * private key this device opened. An admin confirming the user into an organization compares it. Shown only while the
+ * server names the account by the user id this device pinned (`account-trust.ts`): with a user id of its choosing, a
+ * server could make the phrase match a key of its own.
  */
 function AccountFingerprintSection() {
-  const [words, setWords] = useState<string[] | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [state, setState] = useState<
+    | { kind: "loading" }
+    | { kind: "failed" }
+    | { kind: "changed" }
+    | { kind: "unknown" }
+    | { kind: "shown"; words: string[] }
+  >({ kind: "loading" })
 
   useEffect(() => {
     let current = true
-    const privateKey = getKeys().privateKey
+    const { privateKey, pinKey } = getKeys()
     const userId = getUserId()
     if (!privateKey || !userId) {
-      setFailed(true)
+      setState({ kind: "failed" })
       return
     }
-    privateKey.fingerprint(userId).then(
-      (result) => current && setWords(result),
+    ;(async () => {
+      const check = await checkAccountId(pinKey, userId)
+      if (check.status !== "pinned") return { kind: check.status }
+      return { kind: "shown", words: await privateKey.fingerprint(userId) } as const
+    })().then(
+      (result) => current && setState(result),
       (error: unknown) => {
         console.error(error)
-        if (current) setFailed(true)
+        if (current) setState({ kind: "failed" })
       }
     )
     return () => {
@@ -87,16 +99,27 @@ function AccountFingerprintSection() {
         for you. Read it to them in person or over a channel you trust; if it differs, they shouldn't confirm you. It
         isn't secret, and it is the same in every Bitwarden app.
       </p>
-      {failed ? (
+      {state.kind === "failed" ? (
         <InlineAlert>This device couldn't compute your fingerprint phrase.</InlineAlert>
-      ) : words ? (
+      ) : state.kind === "changed" ? (
+        <InlineAlert>
+          The server now identifies your account differently from when you first unlocked it on this device, so this
+          phrase can't be trusted and isn't shown. Don't let an admin confirm you with a phrase from this session; tell
+          them, and compare from a device that shows it.
+        </InlineAlert>
+      ) : state.kind === "unknown" ? (
+        <InlineAlert>
+          This device has no record of which account it first unlocked, so the phrase can't be vouched for. Lock the
+          vault and unlock it again to show it.
+        </InlineAlert>
+      ) : state.kind === "shown" ? (
         <>
-          <Phrase words={words} />
+          <Phrase words={state.words} />
           <Button
             size="sm"
             variant="ghost"
             className="-mt-2 self-end"
-            onClick={() => void copyValue(words.join("-"), "Fingerprint phrase")}
+            onClick={() => void copyValue(state.words.join("-"), "Fingerprint phrase")}
           >
             <Copy aria-hidden />
             Copy phrase
