@@ -31,17 +31,21 @@ export async function accountIdPin(pinKey: CryptoKey, sub: string): Promise<stri
   return bytesToBase64(new Uint8Array(mac))
 }
 
-/** Pins `sub` for the account, unless something is pinned already (the first sighting stays). */
+/**
+ * Pins `sub` for the account, unless something is pinned already (the first sighting stays). The pin is computed
+ * first, so the book is read, changed and written in one step: nothing another tab or a sync recorded meanwhile is
+ * overwritten with an older copy.
+ */
 export async function pinAccountId(
   pinKey: CryptoKey,
   sub: string,
   origin: AccountPinOrigin,
   store: TrustStore = trustStore
 ): Promise<void> {
-  const namespace = await trustNamespace(pinKey)
+  const [namespace, pin] = await Promise.all([trustNamespace(pinKey), accountIdPin(pinKey, sub)])
   const book = store.load(namespace) ?? { orgs: {} }
   if (book.account) return
-  store.save(namespace, { ...book, account: { pin: await accountIdPin(pinKey, sub), origin } })
+  store.save(namespace, { ...book, account: { pin, origin } })
 }
 
 export type AccountIdCheck =

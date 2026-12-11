@@ -6,7 +6,7 @@ import { describe, expect, it } from "vite-plus/test"
 
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
-import { accountIdPin, checkAccountId, pinAccountId } from "./account-trust"
+import { accountIdPin, checkAccountId, itemKeySupportSeen, pinAccountId, rememberItemKeySupport } from "./account-trust"
 import { derivePinKey, observeOrganizations } from "./org-trust"
 import { createTrustStore, parseBook, serializeBook, trustNamespace } from "./org-trust-store"
 
@@ -87,5 +87,50 @@ describe("the account's user id pin", () => {
     expect(parseBook(serializeBook(book))).toEqual(book)
     // Damaged account records are dropped, never trusted.
     expect(parseBook(JSON.stringify({ orgs: {}, account: { pin: "x", origin: "trusted" } }))?.account).toBeUndefined()
+  })
+})
+
+describe("a full storage quota", () => {
+  /** localStorage that answers reads but refuses every write, as one over its quota does. */
+  function fullStorage(): Storage {
+    const storage = memoryStorage()
+    return {
+      get length() {
+        return storage.length
+      },
+      key: (index: number) => storage.key(index),
+      getItem: (key: string) => storage.getItem(key),
+      setItem: () => {
+        throw new DOMException("quota", "QuotaExceededError")
+      },
+      removeItem: (key: string) => storage.removeItem(key),
+      clear: () => storage.clear(),
+    }
+  }
+
+  const quietly = async <T>(run: () => Promise<T>): Promise<T> => {
+    const errors = console.error
+    console.error = () => undefined
+    try {
+      return await run()
+    } finally {
+      console.error = errors
+    }
+  }
+
+  it("keeps the account pin and the item keys flag for this page, read from memory", async () => {
+    const { pinKey } = await setup()
+    const store = createTrustStore(fullStorage)
+    const other = "5b2a8f3c-1111-4a4a-9b9b-00000000beef"
+    await quietly(async () => {
+      expect(store.save(await trustNamespace(pinKey), { orgs: {} })).toBe(false)
+      await pinAccountId(pinKey, SUB, "set-password", store)
+      await rememberItemKeySupport(pinKey, store)
+      // A later unlock under another id finds the pin this page recorded, not the empty storage.
+      await pinAccountId(pinKey, other, "first-unlock", store)
+    })
+    expect(await checkAccountId(pinKey, SUB, store)).toEqual({ status: "pinned", origin: "set-password" })
+    expect(await checkAccountId(pinKey, other, store)).toEqual({ status: "changed" })
+    expect(await itemKeySupportSeen(pinKey, store)).toBe(true)
   })
 })
