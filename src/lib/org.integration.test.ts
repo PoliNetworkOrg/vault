@@ -462,7 +462,13 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
           username: await e("mover"),
           password: await e("current"),
           totp: await e("JBSWY3DPEHPK3PXP"),
-          uris: [{ uri: await e("https://move.example.org"), match: 3, uriChecksum: null }],
+          uris: [
+            {
+              uri: await e("https://move.example.org"),
+              match: 3,
+              uriChecksum: await e(node.createHash("sha256").update("https://move.example.org").digest("base64")),
+            },
+          ],
           fido2Credentials: [
             {
               credentialId: await e("credential-id"),
@@ -535,17 +541,17 @@ describe.skipIf(!server || !memberEmail)("organizations, against a Vaultwarden s
     const itemKey = await cipherKey(after, orgKeyNow)
     const { revisionDate: _r, organizationId: _o, collectionIds: _c, attachments: _a, key: _k, ...values } = before
     expect(
-      await expectSameValues(values, userKey, after, itemKey, (path) => path.endsWith(".uriChecksum"))
-      // name, notes; username, password, totp, the URI and its copy in `login.uri`; 8 passkey values; 3 of the fields;
-      // the password history
-    ).toBe(19)
+      await expectSameValues(values, userKey, after, itemKey)
+      // name, notes; username, password, totp, the URI, its checksum and its copy in `login.uri`; 8 passkey values; 3
+      // of the fields; the password history
+    ).toBe(20)
     await expect(decryptString(after.name, orgKeyNow)).rejects.toThrow()
     const fido = after.login?.fido2Credentials as Record<string, string>[]
     expect(await decryptString(fido[0]!.keyValue!, itemKey)).toBe("private-key-material")
     expect(await decryptString(fido[0]!.counter!, itemKey)).toBe("7")
     expect(fido[0]!.creationDate).toBe("2026-01-01T00:00:00.000Z")
     expect(await decryptString(after.passwordHistory![0]!.password, itemKey)).toBe("previous")
-    // The URI's checksum is computed, so Bitwarden clients don't drop the URI of an item with a key.
+    // The URI's checksum verified under the user key, so it is carried over: Bitwarden clients keep the URI.
     expect(await decryptString(after.login!.uris![0]!.uriChecksum!, itemKey)).toBe(
       node.createHash("sha256").update("https://move.example.org").digest("base64")
     )

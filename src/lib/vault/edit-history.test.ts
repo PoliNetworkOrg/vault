@@ -26,6 +26,7 @@ const { loadHistory } = await import("./history-store")
 const { ConflictError, updateItem } = await import("./mutations")
 const { resetItemKeySupport } = await import("./item-key")
 const { loadItemHistory, restoreVersion } = await import("./restore")
+const { decryptUri } = await import("./uri-checksum")
 
 type PutMode = "ok" | "refuse" | "lost-after-saving" | "lost-before-saving"
 
@@ -324,6 +325,59 @@ describe("an edit that gives an item its own key", () => {
     await expect(editPassword("v3")).rejects.toBeInstanceOf(ConflictError)
     expect(server.cipher).toEqual(before)
     expect((await versions()).map((entry) => entry.snapshot.login?.password)).toEqual(["v1"])
+  })
+
+  /**
+   * Two websites: a genuine one with its checksum, and the item's password, which the server moved into a second
+   * website without a checksum (F3). Both under the user key, as on any item without a key of its own.
+   */
+  async function withMovedWebsite() {
+    const sha256 = (text: string) => node.createHash("sha256").update(text, "utf8").digest("base64")
+    const genuine = await encryptString("https://github.com", userKey)
+    server.cipher.login = {
+      ...server.cipher.login!,
+      uri: genuine,
+      uris: [
+        { uri: genuine, uriChecksum: await encryptString(sha256("https://github.com"), userKey), match: null },
+        { uri: server.cipher.login!.password, uriChecksum: null, match: null },
+      ],
+    }
+  }
+
+  /** The item's websites as the client reads them after the edit, under its new key. */
+  async function websitesNow() {
+    expect(server.cipher.key).toBeTruthy()
+    const itemKey = await cipherKey(server.cipher, userKey)
+    return Promise.all((server.cipher.login?.uris ?? []).map((entry) => decryptUri(entry, itemKey)))
+  }
+
+  it("doesn't vouch for a website the server moved there (F3)", async () => {
+    await withMovedWebsite()
+    upgrade()
+    await editPassword("v2")
+    expect(await websitesNow()).toEqual([
+      { uri: "https://github.com", integrity: "verified" },
+      // The moved value is still shown, as before the edit, but never verified, so never sent to the icon service.
+      { uri: "v1", integrity: "unchecked" },
+    ])
+    expect((await decryptCipher(structuredClone(server.cipher), userKey)).login?.uriVerified).toEqual([true, false])
+  })
+
+  it("gives a fresh checksum to the websites the user typed, and only to them", async () => {
+    await withMovedWebsite()
+    upgrade()
+    const item = await decryptCipher(structuredClone(server.cipher), userKey)
+    const original = await decryptDraft(item.encrypted, await cipherKey(item.encrypted, userKey))
+    const draft = structuredClone(original)
+    draft.login.uris[0]!.value = "https://github.com/login"
+    draft.login.uris.push({ id: "typed", value: "https://example.org", source: null })
+    await updateItem(item, original, draft, vault())
+
+    expect(await websitesNow()).toEqual([
+      { uri: "https://github.com/login", integrity: "verified" },
+      { uri: "v1", integrity: "unchecked" },
+      { uri: "https://example.org", integrity: "verified" },
+    ])
   })
 
   it("still saves, without a key, an item that can't be re-encrypted faithfully", async () => {

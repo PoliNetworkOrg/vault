@@ -4,7 +4,7 @@ import * as node from "node:crypto"
 
 import { afterEach, describe, expect, it, vi } from "vite-plus/test"
 
-import { CipherType } from "@/lib/api/types"
+import { type CipherLoginUri, CipherType } from "@/lib/api/types"
 import { decryptBytes, decryptString, encryptString } from "@/lib/crypto/enc-string"
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
@@ -18,6 +18,7 @@ import {
   serverStoresItemKeys,
 } from "./item-key"
 import { buildCipherRequest } from "./payload"
+import { decryptUri } from "./uri-checksum"
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
 
@@ -115,6 +116,8 @@ describe("a new item with its own key", () => {
 })
 
 describe("rekeyItem", () => {
+  const sha256 = (text: string) => node.createHash("sha256").update(text, "utf8").digest("base64")
+
   it("moves every value to the new key and refuses what it can't open", async () => {
     const fromRaw = node.randomBytes(64)
     const from = await importSymmetricKey(new Uint8Array(fromRaw))
@@ -123,16 +126,23 @@ describe("rekeyItem", () => {
     const body = {
       key: null,
       name: nodeEncrypt("Name", fromRaw),
-      login: { uris: [{ uri: nodeEncrypt("https://a.example.org", fromRaw), uriChecksum: null, match: 2 }] },
+      login: {
+        uris: [
+          {
+            uri: nodeEncrypt("https://a.example.org", fromRaw),
+            uriChecksum: nodeEncrypt(sha256("https://a.example.org"), fromRaw),
+            match: 2,
+          },
+        ],
+      },
       revisionLike: "2026-12-01T10:00:00.000Z",
     }
-    const rekeyed = await rekeyItem({ body, attachments: [], from, to, regenerateChecksums: true })
+    const rekeyed = await rekeyItem({ body, attachments: [], from, to })
     expect(rekeyed.key).toBe(to.wrapped)
     expect(await decryptString(rekeyed.name as string, to.key)).toBe("Name")
     const uri = (rekeyed.login as { uris: { uriChecksum: string; match: number }[] }).uris[0]!
-    expect(await decryptString(uri.uriChecksum, to.key)).toBe(
-      node.createHash("sha256").update("https://a.example.org").digest("base64")
-    )
+    // A checksum that verified under the old key is carried over, re-encrypted.
+    expect(await decryptString(uri.uriChecksum, to.key)).toBe(sha256("https://a.example.org"))
     expect(uri.match).toBe(2)
     expect(rekeyed.revisionLike).toBe(body.revisionLike)
     expect(rekeyed).not.toHaveProperty("attachments2")
@@ -140,18 +150,58 @@ describe("rekeyItem", () => {
     const errors = console.error
     console.error = () => undefined
     try {
-      await expect(
-        rekeyItem({
-          body: { ...body, notes: nodeEncrypt("other key", node.randomBytes(64)) },
-          attachments: [],
-          from,
-          to,
-          regenerateChecksums: false,
-        })
-      ).rejects.toBeInstanceOf(ShareRefusedError)
+      for (const changed of [
+        { ...body, notes: nodeEncrypt("other key", node.randomBytes(64)) },
+        // A type 0 value never opens: every key here has a MAC key.
+        { ...body, notes: `0.${b64(node.randomBytes(16))}|${b64(node.randomBytes(32))}` },
+      ]) {
+        await expect(rekeyItem({ body: changed, attachments: [], from, to })).rejects.toBeInstanceOf(ShareRefusedError)
+      }
     } finally {
       console.error = errors
     }
+  })
+
+  it("never vouches for a website: a missing checksum stays missing, an invalid one is dropped (F3)", async () => {
+    const fromRaw = node.randomBytes(64)
+    const from = await importSymmetricKey(new Uint8Array(fromRaw))
+    const to = await newItemKey(await importSymmetricKey(new Uint8Array(node.randomBytes(64))))
+    const password = nodeEncrypt("hunter2", fromRaw)
+    const body = {
+      key: null,
+      name: nodeEncrypt("Name", fromRaw),
+      login: {
+        password,
+        // The server's choice: older clients read it, this client doesn't show it.
+        uri: password,
+        uris: [
+          // A genuine website, written by a client holding the key.
+          {
+            uri: nodeEncrypt("https://a.example.org", fromRaw),
+            uriChecksum: nodeEncrypt(sha256("https://a.example.org"), fromRaw),
+            match: null,
+          },
+          // The password, moved by the server into a website without a checksum.
+          { uri: password, uriChecksum: null, match: null },
+          // The password moved into a website that had a checksum: it no longer matches.
+          { uri: password, uriChecksum: nodeEncrypt(sha256("https://b.example.org"), fromRaw), match: null },
+        ],
+      },
+    }
+    const errors = console.error
+    console.error = () => undefined
+    const rekeyed = await rekeyItem({ body, attachments: [], from, to }).finally(() => {
+      console.error = errors
+    })
+    const login = rekeyed.login as { uri: string; uris: CipherLoginUri[] }
+    const checked = await Promise.all(login.uris.map((entry) => decryptUri(entry, to.key)))
+    expect(checked).toEqual([
+      { uri: "https://a.example.org", integrity: "verified" },
+      { uri: "hunter2", integrity: "unchecked" },
+    ])
+    expect(login.uris[1]!.uriChecksum).toBeNull()
+    // The first website kept, never the server's own `login.uri`.
+    expect(await decryptString(login.uri, to.key)).toBe("https://a.example.org")
   })
 })
 

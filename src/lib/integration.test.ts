@@ -375,9 +375,8 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
       )
       // username, password, the URI and its copy in `login.uri`; 3 passkey values; 3 field names and values; history
       expect(count).toBe(11)
-      // The URI's checksum (missing before) is computed, so Bitwarden clients keep the URI of an item with a key.
-      const checksum = nodeCrypto.createHash("sha256").update("https://example.org").digest("base64")
-      expect(await decryptString(after.login!.uris![0]!.uriChecksum!, itemKey)).toBe(checksum)
+      // The URI had no checksum and the user didn't type it: the migration doesn't vouch for it (`vouchedUris`).
+      expect(after.login!.uris![0]!.uriChecksum ?? null).toBeNull()
       expect(find(await sync(), seeded.id)).toMatchObject({ broken: false, login: { password: "hunter2" } })
     })
 

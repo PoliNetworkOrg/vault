@@ -9,6 +9,7 @@ import {
   reencryptor,
   rekeyItem,
   rewrapAttachments,
+  vouchedUris,
 } from "./item-key"
 import { type CipherRequest, responseOnly } from "./payload"
 import { shareObstacle } from "./share-guard"
@@ -48,9 +49,12 @@ export interface BuildShareOptions {
  *   fields and fields from newer servers included), is decrypted with the key that encrypts it now (its old item key,
  *   else the user key; MAC verified) and encrypted under the new item key with a fresh IV. Attachment keys and names,
  *   the version history file's included, are wrapped again through `attachments2`; their files are encrypted with
- *   their own key and don't change. An item that had no key gets its URI checksums computed again (`rekeyItem`).
+ *   their own key and don't change.
  * - Without (older servers): an item with its own key keeps every value and only has its key wrapped again; any
  *   other item has every value re-encrypted under the organization key, attachments as above.
+ *
+ * Either way a website keeps a checksum only if its own verified (`vouchedUris`): the move never computes one, which
+ * would vouch for a value the server may have moved into the website.
  *
  * An attachment from before attachment keys can't be moved without uploading it again, so such an item is refused.
  * Anything that can't be re-encrypted (a value that doesn't open, an asymmetric value) refuses the whole move rather
@@ -97,13 +101,12 @@ export async function buildShareRequest({
       attachments,
       from: oldItemKey?.key ?? userKey,
       to: itemKey,
-      regenerateChecksums: oldItemKey === null,
     })
   } else if (oldItemKey) {
     body = { ...base, key: await encryptBytes(oldItemKey.raw, orgKey) }
   } else {
     const reencrypt = reencryptor(userKey, orgKey)
-    body = (await reencryptTree(base, reencrypt)) as Record<string, unknown>
+    body = (await reencryptTree(await vouchedUris(base, userKey), reencrypt)) as Record<string, unknown>
     if (attachments.length > 0) body.attachments2 = await rewrapAttachments(attachments, reencrypt)
   }
 

@@ -14,20 +14,12 @@
  * whose version can't be read, gets items without keys, which every client reads.
  */
 import { apiFetch } from "@/lib/api/client"
-import type { CipherAttachment } from "@/lib/api/types"
-import {
-  DecryptionError,
-  EncType,
-  decryptBytes,
-  decryptString,
-  encryptBytes,
-  encryptString,
-  parseEncString,
-} from "@/lib/crypto/enc-string"
+import type { CipherAttachment, CipherLoginUri } from "@/lib/api/types"
+import { DecryptionError, EncType, decryptBytes, encryptBytes, parseEncString } from "@/lib/crypto/enc-string"
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { UserFacingError } from "@/lib/user-error"
 
-import { sha256Base64 } from "./uri-checksum"
+import { decryptUri } from "./uri-checksum"
 
 export const ITEM_KEY_MIN_SERVER_VERSION = "2024.2.0"
 
@@ -100,11 +92,15 @@ export async function reencryptTree(value: unknown, reencrypt: (value: string) =
   return value
 }
 
+const unopenable = () =>
+  new ShareRefusedError("Part of this item can't be opened with its key, so re-encrypting it would lose it.")
+
 /** Decrypts with `from` (MAC verified) and encrypts under `to` with a fresh IV; refuses what can't be done faithfully. */
 export function reencryptor(from: SymmetricKey, to: SymmetricKey) {
   return async (value: string): Promise<string> => {
     const parsed = parseEncString(value)
-    if (parsed.type !== EncType.AesCbc256HmacSha256 && parsed.type !== EncType.AesCbc256) {
+    // Type 0 can't open under any key this client holds (every key is 64 bytes, `openUserKey`): refused up front.
+    if (parsed.type !== EncType.AesCbc256HmacSha256) {
       throw new ShareRefusedError(
         "This item holds a value this app can't re-encrypt. Move it with another Bitwarden app."
       )
@@ -114,12 +110,52 @@ export function reencryptor(from: SymmetricKey, to: SymmetricKey) {
     } catch (error) {
       if (error instanceof DecryptionError) {
         console.error(error)
-        throw new ShareRefusedError(
-          "Part of this item can't be opened with its key, so re-encrypting it would lose it."
-        )
+        throw unopenable()
       }
       throw error
     }
+  }
+}
+
+/**
+ * The item's websites as they may go under another key, all still encrypted under `key`: the key that encrypts them
+ * now. A checksum says that a client holding the item's key wrote the website (`uri-checksum.ts`), so a change of key
+ * may carry a checksum over, never create one:
+ *
+ * - verified under `key`: kept, its checksum re-encrypted with every other value;
+ * - no checksum: kept without one, so it is shown but never sent to the server, as before. Computing one now would
+ *   vouch for whatever the server put there, perhaps a password it moved from another field. Bitwarden's clients hide
+ *   such a website on an item with a key; typing it again in the item form gives it a checksum;
+ * - invalid: dropped, as the item view and the edit draft drop it. A move refuses such an item before getting here
+ *   (`share-guard.ts`).
+ *
+ * `login.uri`, the first website for older clients, is set to the first website kept, never carried over on its own:
+ * the server can put any value of the item there, and it isn't shown.
+ */
+export async function vouchedUris(body: Record<string, unknown>, key: SymmetricKey): Promise<Record<string, unknown>> {
+  const login = body.login as { uris?: unknown; uri?: unknown } | null | undefined
+  if (!login || typeof login !== "object") return body
+  const uris = Array.isArray(login.uris) ? (login.uris as unknown[]) : null
+  let kept = uris
+  if (uris) {
+    const integrity = await Promise.all(
+      uris.map(async (entry) => {
+        if (!entry || typeof entry !== "object") return "unchecked"
+        try {
+          return (await decryptUri(entry as CipherLoginUri, key)).integrity
+        } catch (error) {
+          if (!(error instanceof DecryptionError)) throw error
+          console.error(error)
+          throw unopenable()
+        }
+      })
+    )
+    kept = uris.filter((_, index) => integrity[index] !== "invalid")
+  }
+  const first = kept?.[0] as { uri?: unknown } | null | undefined
+  return {
+    ...body,
+    login: { ...login, uris: kept, uri: typeof first?.uri === "string" ? first.uri : null },
   }
 }
 
@@ -161,46 +197,20 @@ export interface RekeyOptions {
   from: SymmetricKey
   /** The new item key. */
   to: NewItemKey
-  /**
-   * Compute every URI checksum again from the decrypted URI. For an item that had no key of its own: Bitwarden
-   * clients check checksums only for items with a key, and drop a URI whose checksum is missing or wrong, so the
-   * stored ones (possibly missing or stale) can't be carried over. An item that already had a key keeps its checksums
-   * as they were, re-encrypted, valid or not.
-   */
-  regenerateChecksums: boolean
 }
 
 /**
  * The item encrypted again under a new item key: every EncString in the body, wherever it is (passkeys, password
  * history, linked fields, fields from newer servers included), decrypted with `from` (MAC verified) and encrypted
  * under the new key with a fresh IV; attachments' keys and names re-wrapped through `attachments2`; `key` set to the
- * new key wrapped under the owner's key. Anything that can't be re-encrypted refuses the whole operation
- * (`ShareRefusedError`) rather than send an item that would lose part of itself.
+ * new key wrapped under the owner's key. Websites keep a checksum only if theirs verified under `from`
+ * (`vouchedUris`). Anything that can't be re-encrypted refuses the whole operation (`ShareRefusedError`) rather than
+ * send an item that would lose part of itself.
  */
-export async function rekeyItem({
-  body,
-  attachments,
-  from,
-  to,
-  regenerateChecksums,
-}: RekeyOptions): Promise<Record<string, unknown>> {
+export async function rekeyItem({ body, attachments, from, to }: RekeyOptions): Promise<Record<string, unknown>> {
   const reencrypt = reencryptor(from, to.key)
   const { key: _previous, attachments2: _attachments2, ...values } = body
-  const rekeyed = (await reencryptTree(values, reencrypt)) as Record<string, unknown>
-  if (regenerateChecksums) await regenerateUriChecksums(rekeyed, to.key)
+  const rekeyed = (await reencryptTree(await vouchedUris(values, from), reencrypt)) as Record<string, unknown>
   if (attachments.length > 0) rekeyed.attachments2 = await rewrapAttachments(attachments, reencrypt)
   return { ...rekeyed, key: to.wrapped }
-}
-
-/** Sets each URI's checksum to base64(SHA-256(URI)) encrypted under `key`, the URI being decrypted with `key`. */
-async function regenerateUriChecksums(body: Record<string, unknown>, key: SymmetricKey): Promise<void> {
-  const login = body.login as { uris?: unknown } | null | undefined
-  if (!login || !Array.isArray(login.uris)) return
-  login.uris = await Promise.all(
-    login.uris.map(async (entry: Record<string, unknown> | null) => {
-      if (!entry || typeof entry.uri !== "string") return entry
-      const uri = await decryptString(entry.uri, key)
-      return { ...entry, uriChecksum: await encryptString(await sha256Base64(uri), key) }
-    })
-  )
 }

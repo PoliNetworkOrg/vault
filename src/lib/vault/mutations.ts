@@ -73,7 +73,9 @@ export async function createItem(draft: ItemDraft, vault: Vault): Promise<Cipher
 /**
  * An item without a key of its own gets one with its next edit, as current Bitwarden clients do: the whole edit
  * (built under the owner's key) is encrypted again under a new item key wrapped under `owner`, attachments' keys and
- * names (the old history files included) re-wrapped, URI checksums computed again (`rekeyItem`). `attachments` are
+ * names (the old history files included) re-wrapped (`rekeyItem`). A website keeps a checksum only if its own verified:
+ * one the user typed in this edit has a fresh one (`buildCipherRequest`), one left as it was keeps what it had, and none
+ * is computed for a value the user didn't type (`vouchedUris`). `attachments` are
  * the item's as the server listed them just now. If anything can't be re-encrypted faithfully the edit goes ahead
  * without the migration; null then.
  */
@@ -89,7 +91,6 @@ async function migrateToItemKey(
       attachments: attachments ?? [],
       from: keys.item,
       to: itemKey,
-      regenerateChecksums: true,
     })
     return { body: { ...body, ...rekeyed, name: rekeyed.name as string }, key: itemKey.key }
   } catch (error) {

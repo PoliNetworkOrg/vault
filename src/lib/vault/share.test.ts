@@ -9,6 +9,7 @@ import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { ShareRefusedError, buildShareRequest } from "./share"
 import { unmodelledEncStrings } from "./share-guard"
+import { decryptUri } from "./uri-checksum"
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
 const sha256 = (text: string) => node.createHash("sha256").update(text).digest("base64")
@@ -155,13 +156,6 @@ function sentParts(request: Record<string, unknown>) {
   return { sent, attachments2: attachments2 as Record<string, { fileName: string; key: string }> | undefined }
 }
 
-/** The URIs without their checksums, which a move to a new item key may compute again. */
-function withoutChecksums<T extends Record<string, unknown>>(value: T): T {
-  const login = value.login as { uris?: Record<string, unknown>[] } | undefined
-  if (!login?.uris) return value
-  return { ...value, login: { ...login, uris: login.uris.map(({ uriChecksum: _u, ...uri }) => uri) } }
-}
-
 describe("buildShareRequest", () => {
   it("on an older server, re-encrypts every value of an item without its own key, keeping everything else", async () => {
     const { userKey, orgKey, user, org } = await keys()
@@ -231,13 +225,9 @@ describe("buildShareRequest", () => {
     const { sent, attachments2 } = sentParts(request.cipher)
     const { key: _key, ...stored } = storedParts(cipher)
     const { key: _sentKey, ...sentValues } = sent
-    // name, notes; username, password, totp, uri; 2 URIs; 8 passkey values; 3 field values; history
-    expect(expectReencrypted(withoutChecksums(stored), withoutChecksums(sentValues), userKey, raw)).toBe(20)
-    // Clients check URI checksums of items with a key and drop a URI whose checksum doesn't match: every URI gets
-    // the checksum of what it holds, the old (wrong or missing) ones are not carried over.
-    const uris = (sent.login as { uris: { uri: string; uriChecksum: string }[] }).uris
-    expect(decrypt(uris[0]!.uriChecksum, raw).toString()).toBe(sha256("https://mail.example.org"))
-    expect(decrypt(uris[1]!.uriChecksum, raw).toString()).toBe(sha256("androidapp://org.example.mail"))
+    // name, notes; username, password, totp, uri; 2 URIs and a checksum; 8 passkey values; 3 field values; history.
+    // The checksum that verified is carried over; the missing one stays missing (`vouchedUris`).
+    expect(expectReencrypted(stored, sentValues, userKey, raw)).toBe(21)
 
     // Attachment keys and names are wrapped under the new item key; the files don't change.
     const attachment = cipher.attachments![0]!
@@ -247,7 +237,7 @@ describe("buildShareRequest", () => {
     expect(() => decrypt(sent.name, orgKey)).toThrow(/MAC/)
   })
 
-  it("gives an item with its own key a new one, keeping its checksums as they were", async () => {
+  it("gives an item with its own key a new one, keeping its checksums", async () => {
     const { userKey, orgKey, user, org } = await keys()
     const oldItemKey = node.randomBytes(64)
     const withKey = { ...personalItem(oldItemKey), key: encrypt(oldItemKey, userKey) }
@@ -258,7 +248,7 @@ describe("buildShareRequest", () => {
     const { sent, attachments2 } = sentParts(request.cipher)
     const { key: _key, ...stored } = storedParts(withKey)
     const { key: _sentKey, ...sentValues } = sent
-    // Everything, checksums included (re-encrypted as they were, valid or not), now under the new item key.
+    // Everything, checksums included, now under the new item key.
     expect(expectReencrypted(stored, sentValues, oldItemKey, raw)).toBe(21)
     expect(decrypt(attachments2!["att-1"]!.key, raw).equals(decrypt(withKey.attachments![0]!.key, oldItemKey))).toBe(
       true
@@ -362,5 +352,60 @@ describe("values planted outside the modelled fields (NEW-3)", () => {
     cipher.login!.uris![0]!.uriChecksum = null
     const request = await buildShareRequest({ cipher, userKey: user, orgKey: org, ...options })
     expect((request.cipher.login as Cipher["login"])?.uris?.[0]?.uriChecksum).toBeNull()
+  })
+})
+
+describe("website checksums on a move (F3 with item keys)", () => {
+  /** The websites of a request as the client reads them under `key`, with what their checksums say. */
+  async function websites(request: { cipher: Record<string, unknown> }, raw: Buffer) {
+    const key = await importSymmetricKey(new Uint8Array(raw))
+    const login = request.cipher.login as NonNullable<Cipher["login"]>
+    return {
+      uris: await Promise.all((login.uris ?? []).map((entry) => decryptUri(entry, key))),
+      first: decrypt(login.uri, raw).toString(),
+    }
+  }
+
+  it("moves an item without a key without vouching for a website the server put there", async () => {
+    const { userKey, orgKey, user, org } = await keys()
+    for (const fresh of [true, false]) {
+      const cipher = personalItem(userKey)
+      const login = cipher.login!
+      // The server moved another item's password (under the same user key) into the second website, which had no
+      // checksum, and into `login.uri`, which the client doesn't show.
+      const stolen = encrypt("another item's password", userKey)
+      login.uris![1] = { ...login.uris![1]!, uri: stolen }
+      login.uri = stolen
+      const { raw, itemKey } = fresh ? await freshItemKey(orgKey) : { raw: orgKey, itemKey: null }
+      const request = await buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, itemKey })
+
+      const { uris, first } = await websites(request, raw)
+      expect(uris).toEqual([
+        { uri: "https://mail.example.org", integrity: "verified" },
+        // Shown, as before the move, but never verified, so never sent to the icon service.
+        { uri: "another item's password", integrity: "unchecked" },
+      ])
+      // `login.uri` is the first website, not what the server put there.
+      expect(first).toBe("https://mail.example.org")
+    }
+  })
+
+  it("moves an item with its own key keeping only the checksums that verified", async () => {
+    const { userKey, orgKey, user, org } = await keys()
+    const oldItemKey = node.randomBytes(64)
+    const cipher = { ...personalItem(oldItemKey), key: encrypt(oldItemKey, userKey) }
+    const login = cipher.login!
+    // The server moved the item's own password into the website without a checksum, and into `login.uri`.
+    login.uris![1] = { ...login.uris![1]!, uri: login.password }
+    login.uri = login.password
+    const { raw, itemKey } = await freshItemKey(orgKey)
+    const request = await buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, itemKey })
+
+    const { uris, first } = await websites(request, raw)
+    expect(uris).toEqual([
+      { uri: "https://mail.example.org", integrity: "verified" },
+      { uri: "hunter2", integrity: "unchecked" },
+    ])
+    expect(first).toBe("https://mail.example.org")
   })
 })
