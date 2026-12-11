@@ -21,7 +21,9 @@ import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
  *   from the latest sync, not yet acknowledged) or "left" (missing, acknowledged);
  * - `lookalike`: it appeared with, or was renamed to, the name of another organization (one this device knew, or
  *   another in the same sync). Writes stay blocked until the user reviews it;
- * - `renamedFrom`: its name before a rename, encrypted like `name`, until the user acknowledges the rename.
+ * - `renamedFrom`: its name before a rename, encrypted like `name`, until the user acknowledges the rename;
+ * - `doubted`: the pin of a key this device saved to without comparing while nothing vouched for it. What then opens
+ *   under that key may be this device's own writing, so it never counts as evidence for the key (`org-trust.ts`).
  *
  * Beside the organizations, `account` pins the account's user id and `itemKeys` records that the server stores item
  * keys (`account-trust.ts`); `legacyMigrated` records that the old layout's pins were moved in (`migrateLegacy`).
@@ -43,6 +45,8 @@ export interface OrgRecord {
   lookalike: boolean
   /** Its previous name, encrypted under the user key, while a rename is unacknowledged (`org-trust.ts`). */
   renamedFrom?: string
+  /** The pin of an unverified key this device saved to without comparing: never pinned by the data it opens. */
+  doubted?: string
 }
 
 /** How the account's user id came to be pinned (`account-trust.ts`). */
@@ -101,6 +105,25 @@ export async function migrateNamespace(store: TrustStore, pinKey: CryptoKey): Pr
   if (store.load(current) || store.save(current, book)) store.remove(former)
 }
 
+/**
+ * Whether `id` may key a record: the ids Vaultwarden gives organizations (UUIDs), never a name an object already has
+ * (`__proto__`, `constructor`, `prototype`). The server chooses the ids; a record under any other is dropped, and an
+ * organization with one is never written to (`org-trust.ts`).
+ */
+export function isRecordId(id: string): boolean {
+  return /^[A-Za-z0-9-]{1,64}$/.test(id) && id !== "constructor" && id !== "prototype"
+}
+
+/** A dictionary keyed by organization ids: no prototype, so no id the server chooses can reach `Object.prototype`. */
+export function recordMap(entries: Iterable<readonly [string, OrgRecord]> = []): Record<string, OrgRecord> {
+  const map = Object.create(null) as Record<string, OrgRecord>
+  for (const [id, record] of entries) if (isRecordId(id)) map[id] = record
+  return map
+}
+
+/** A book with no records yet. */
+export const emptyBook = (): TrustBook => ({ orgs: recordMap() })
+
 export const emptyRecord = (): OrgRecord => ({
   pin: null,
   confirmed: null,
@@ -125,6 +148,7 @@ function parseRecord(value: unknown): OrgRecord | null {
     seen: SEEN.includes(entry.seen as SeenState) ? (entry.seen as SeenState) : "known",
     lookalike: entry.lookalike === true,
     ...(isName(entry.renamedFrom) && { renamedFrom: entry.renamedFrom }),
+    ...(typeof entry.doubted === "string" && entry.doubted && { doubted: entry.doubted }),
   }
 }
 
@@ -142,13 +166,14 @@ export function parseBook(stored: string | null): TrustBook | null {
   try {
     const parsed: unknown = JSON.parse(stored)
     if (parsed === null || typeof parsed !== "object" || !("orgs" in parsed)) return null
-    const orgs: Record<string, OrgRecord> = {}
     const entries = parsed.orgs
     if (entries === null || typeof entries !== "object") return null
-    for (const [id, value] of Object.entries(entries)) {
-      const record = parseRecord(value)
-      if (record) orgs[id] = record
-    }
+    const orgs = recordMap(
+      Object.entries(entries).flatMap(([id, value]) => {
+        const record = parseRecord(value)
+        return record ? [[id, record] as const] : []
+      })
+    )
     const account = parseAccountPin("account" in parsed ? parsed.account : null)
     return {
       orgs,
@@ -163,8 +188,9 @@ export function parseBook(stored: string | null): TrustBook | null {
 }
 
 export function serializeBook(book: TrustBook): string {
-  const orgs: Record<string, Partial<OrgRecord>> = {}
+  const orgs = Object.create(null) as Record<string, Partial<OrgRecord>>
   for (const [id, record] of Object.entries(book.orgs)) {
+    if (!isRecordId(id)) continue
     orgs[id] = {
       pin: record.pin,
       confirmed: record.confirmed,
@@ -172,6 +198,7 @@ export function serializeBook(book: TrustBook): string {
       seen: record.seen,
       ...(record.lookalike && { lookalike: true }),
       ...(record.renamedFrom && { renamedFrom: record.renamedFrom }),
+      ...(record.doubted && { doubted: record.doubted }),
     }
   }
   return JSON.stringify({
@@ -311,10 +338,10 @@ export function migrateLegacy(
   if (book?.legacyMigrated) return true
   const legacy = store.legacy(userId)
   if (!book && legacy.size === 0) return true
-  const orgs: Record<string, OrgRecord> = { ...book?.orgs }
+  const orgs = recordMap(Object.entries(book?.orgs ?? {}))
   for (const [id, value] of legacy) {
     const record = parseLegacyRecord(value)
-    if (!record || orgs[id]) continue
+    if (!record || !isRecordId(id) || orgs[id]) continue
     orgs[id] = {
       ...emptyRecord(),
       pin: record.pin,

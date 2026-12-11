@@ -1,6 +1,6 @@
 import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
 
-import { type AccountPinOrigin, type TrustStore, trustNamespace, trustStore } from "./org-trust-store"
+import { type AccountPinOrigin, type TrustStore, emptyBook, trustNamespace, trustStore } from "./org-trust-store"
 
 /**
  * The account's user id, pinned on this device so the account fingerprint phrase can't be steered (A-02).
@@ -43,7 +43,7 @@ export async function pinAccountId(
   store: TrustStore = trustStore
 ): Promise<void> {
   const [namespace, pin] = await Promise.all([trustNamespace(pinKey), accountIdPin(pinKey, sub)])
-  const book = store.load(namespace) ?? { orgs: {} }
+  const book = store.load(namespace) ?? emptyBook()
   if (book.account) return
   store.save(namespace, { ...book, account: { pin, origin } })
 }
@@ -75,7 +75,7 @@ export async function checkAccountId(
  */
 export async function rememberItemKeySupport(pinKey: CryptoKey, store: TrustStore = trustStore): Promise<void> {
   const namespace = await trustNamespace(pinKey)
-  const book = store.load(namespace) ?? { orgs: {} }
+  const book = store.load(namespace) ?? emptyBook()
   if (book.itemKeys) return
   store.save(namespace, { ...book, itemKeys: true })
 }

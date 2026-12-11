@@ -139,7 +139,7 @@ function LookalikeDialog({ organization, onClose }: { organization: VaultOrganiz
     setPending(true)
     setError(null)
     try {
-      await reviewLookalike(organization.id)
+      await reviewLookalike(organization.id, organization.name)
       patchOrganization(queryClient, organization.id, { lookalike: false })
       toast({ title: `Saving to ${name} is no longer blocked on this device.` })
       setChecked(false)

@@ -4,6 +4,7 @@ import * as node from "node:crypto"
 
 import { describe, expect, it } from "vite-plus/test"
 
+import { encryptString } from "@/lib/crypto/enc-string"
 import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { pinAccountId } from "./account-trust"
@@ -11,6 +12,7 @@ import {
   OrgKeyChangedError,
   OrgLookalikeError,
   OrgWriteConfirmationError,
+  StaleReviewError,
   WriteCancelledError,
   type WriteConfirmationRequest,
   acknowledgeOrganizations,
@@ -276,6 +278,34 @@ describe("the records", () => {
     expect(parsed).toEqual({
       orgs: { b: record({}), c: record({ pin: "cGlu" }) },
     })
+  })
+
+  it("keep ids the server chooses away from Object.prototype", () => {
+    const stored = JSON.stringify({
+      orgs: {
+        ["__proto__"]: { pin: "proto-pin", lookalike: true },
+        constructor: { pin: "ctor-pin" },
+        prototype: { pin: "p" },
+        [ORG]: { pin: "cGlu" },
+      },
+    })
+    const book = parseBook(stored)!
+    expect(Object.keys(book.orgs)).toEqual([ORG])
+    expect(Object.getPrototypeOf(book.orgs)).toBeNull()
+    expect(book.orgs.constructor).toBeUndefined()
+    expect(({} as Record<string, unknown>).lookalike).toBeUndefined()
+    expect(({} as Record<string, unknown>).pin).toBeUndefined()
+
+    const result = observe(book, new Map(), [
+      { id: "__proto__", name: "PoliNetwork", pin: "x", evidence: { verified: 1, failed: 0 } },
+      { id: "constructor", name: "PoliNetwork", pin: "y", evidence: { verified: 1, failed: 0 } },
+      { id: ORG, name: "PoliNetwork", pin: "cGlu", evidence: { verified: 1, failed: 0 } },
+    ])
+    expect(Object.keys(result.book.orgs)).toEqual([ORG])
+    expect(result.organizations.has("__proto__")).toBe(false)
+    expect(result.organizations.has("constructor")).toBe(false)
+    expect(({} as Record<string, unknown>).lookalike).toBeUndefined()
+    expect(JSON.parse(serializeBook(result.book)).orgs).toEqual({ [ORG]: expect.any(Object) })
   })
 
   it("read the old layout's records", () => {
@@ -604,8 +634,10 @@ describe("writing through the guardrail", () => {
     const asked: WriteConfirmationRequest[] = []
     let reply: WriteConfirmation | null = "compared"
     const pinKey = await derivePinKey(bytes(userKey))
+    const user = await importSymmetricKey(bytes(userKey))
     const context = {
       pinKey,
+      userKey: user,
       unwrap: async () => bytes(served),
       store,
       confirm: async (request: WriteConfirmationRequest) => {
@@ -624,7 +656,9 @@ describe("writing through the guardrail", () => {
       organization,
       asked,
       namespace,
+      pinKey,
       record: () => store.load(namespace)?.orgs[ORG],
+      seal: (name: string) => encryptString(name, user),
       serve: (key: Buffer) => (served = key),
       answer: (value: WriteConfirmation | null) => (reply = value),
     }
@@ -752,13 +786,83 @@ describe("writing through the guardrail", () => {
   })
 
   it("blocks a look-alike until the user reviews it, and still asks before its first write", async () => {
-    const { store, namespace, context, organization, asked } = await setup()
-    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), lookalike: true, seen: "new" } } })
+    const { store, namespace, context, organization, asked, seal } = await setup()
+    const name = await seal("PoliNetwork")
+    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), name, lookalike: true, seen: "new" } } })
     await expect(orgKeyForWrite(organization, context)).rejects.toBeInstanceOf(OrgLookalikeError)
     expect(asked).toHaveLength(0)
-    await clearLookalike(ORG, context)
+    await clearLookalike(ORG, "PoliNetwork", context)
     await orgKeyForWrite(organization, context)
     expect(asked).toHaveLength(1)
+  })
+
+  it("refuses a look-alike approval given for a name the organization no longer has", async () => {
+    const { store, namespace, context, record, seal } = await setup()
+    // The dialog showed "PoliNetwork"; the server renamed the organization while it was open, and a sync stored that.
+    store.save(namespace, {
+      orgs: { [ORG]: { ...emptyRecord(), name: await seal("PoIiNetwork"), lookalike: true, seen: "new" } },
+    })
+    await expect(clearLookalike(ORG, "PoliNetwork", context)).rejects.toBeInstanceOf(StaleReviewError)
+    expect(record()?.lookalike).toBe(true)
+    // Nothing to compare with (no stored name, or no user key): refused too.
+    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), lookalike: true } } })
+    await expect(clearLookalike(ORG, "PoliNetwork", context)).rejects.toBeInstanceOf(StaleReviewError)
+    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), name: await seal("PoliNetwork"), lookalike: true } } })
+    await expect(clearLookalike(ORG, "PoliNetwork", { ...context, userKey: undefined })).rejects.toBeInstanceOf(
+      StaleReviewError
+    )
+    expect(record()?.lookalike).toBe(true)
+    await clearLookalike(ORG, "PoliNetwork", context)
+    expect(record()?.lookalike).toBe(false)
+  })
+
+  it("goes by the records as they are after the user answered", async () => {
+    // Nothing verified the key when the question was asked; another tab pinned it on reading meanwhile.
+    const { store, namespace, context, organization, record, answer, userKey, realKey } = await setup({
+      verified: 0,
+      failed: 0,
+    })
+    const pin = nodePin(userKey, ORG, realKey)
+    answer("not-compared")
+    const racing = {
+      ...context,
+      confirm: async () => {
+        store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), pin } } })
+        return "not-compared" as const
+      },
+    }
+    await orgKeyForWrite(organization, racing)
+    // Pinned now, so the answer is recorded, as for any pinned key.
+    expect(record()).toMatchObject({ pin, confirmed: "not-compared" })
+    // Another tab confirmed meanwhile: the write goes ahead and the comparison stays.
+    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), pin, confirmed: "compared" } } })
+    await orgKeyForWrite(organization, { ...context, confirm: async () => "not-compared" as const })
+    expect(record()?.confirmed).toBe("compared")
+  })
+
+  it("never lets what it wrote under an unverified key vouch for that key", async () => {
+    const { userKey, realKey, context, organization, record, answer, asked, store, pinKey } = await setup({
+      verified: 0,
+      failed: 0,
+    })
+    answer("not-compared")
+    await orgKeyForWrite(organization, context)
+    const pin = nodePin(userKey, ORG, realKey)
+    expect(record()).toMatchObject({ pin: null, doubted: pin })
+    // The next sync opens the item this device just wrote: that is no evidence for the key.
+    const account = { pinKey, userKey: context.userKey }
+    const result = await observeOrganizations(store, account, "user", [
+      { id: ORG, name: "PoliNetwork", pin, evidence: { verified: 1, failed: 0 } },
+    ])
+    expect(result.organizations.get(ORG)?.trust).toEqual({ status: "unverified", reason: "no-data" })
+    expect(record()?.pin).toBeNull()
+    await orgKeyForWrite({ ...organization, evidence: { verified: 1, failed: 0 } }, context)
+    expect(asked.map((request) => request.unverified)).toEqual(["no-data", "no-data"])
+    // Comparing pins it, and the mark goes.
+    answer("compared")
+    await orgKeyForWrite(organization, context)
+    expect(record()).toMatchObject({ pin, confirmed: "compared" })
+    expect(record()?.doubted).toBeUndefined()
   })
 
   it("acknowledges notices: new becomes known, gone becomes left", async () => {
@@ -942,6 +1046,36 @@ describe("observeOrganizations", () => {
       },
     ])
     expect(result.organizations.get(ORG)?.trust).toEqual({ status: "changed" })
+  })
+
+  it("takes the stored names from the read it writes back, never from an earlier one", async () => {
+    const account = await keys()
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
+    const evidence = { verified: 1, failed: 0 }
+    const key = `org-trust:${nodeNamespace(account.raw)}`
+    const record = (name: string) => ({ ...emptyRecord(), pin: "p", name })
+    storage.data.set(key, serializeBook({ orgs: { [ORG]: record(await encryptString("Old name", account.userKey)) } }))
+    // Another tab records the rename (and its acknowledgement) while this one decrypts the names it read.
+    const renamed = serializeBook({
+      orgs: { [ORG]: record(await encryptString("Board", account.userKey)) },
+      legacyMigrated: true,
+    })
+    let loads = 0
+    const racing: typeof store = {
+      load: (namespace) => {
+        const book = store.load(namespace)
+        // The first read is the old layout's migration; the second is the one whose names are decrypted.
+        if (++loads === 2) storage.data.set(key, renamed)
+        return book
+      },
+      save: (namespace, book) => store.save(namespace, book),
+      remove: (namespace) => store.remove(namespace),
+      legacy: (userId) => store.legacy(userId),
+      removeLegacy: (userId, ids) => store.removeLegacy(userId, ids),
+    }
+    const result = await observeOrganizations(racing, account, "user", [{ id: ORG, name: "Board", pin: "p", evidence }])
+    expect(result.organizations.get(ORG)).toMatchObject({ renamedFrom: null, lookalike: false })
   })
 
   it("names a departed organization from its stored name", async () => {

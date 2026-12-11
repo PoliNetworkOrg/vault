@@ -56,6 +56,7 @@ function guardContext(): GuardContext {
   const keys = getKeys()
   return {
     pinKey: keys.pinKey,
+    userKey: keys.userKey,
     unwrap: (encrypted) => {
       if (!keys.privateKey) throw new UserFacingError("This account has no private key to open organization keys with.")
       return keys.privateKey.decrypt(encrypted)
@@ -90,9 +91,12 @@ export function confirmOrgKey(vault: Vault, organizationId: string) {
   return trustOrgKey(guarded(vault, organizationId), guardContext())
 }
 
-/** The user reviewed an organization with a known organization's name and lets it be written to. */
-export function reviewLookalike(organizationId: string) {
-  return clearLookalike(organizationId, guardContext())
+/**
+ * The user reviewed an organization with a known organization's name and lets it be written to, for the name the
+ * review showed: refused if the organization was renamed meanwhile (`StaleReviewError`).
+ */
+export function reviewLookalike(organizationId: string, reviewedName: string) {
+  return clearLookalike(organizationId, reviewedName, guardContext())
 }
 
 /** The user saw the "new organization" or "no longer in your vault" notices of these organizations. */

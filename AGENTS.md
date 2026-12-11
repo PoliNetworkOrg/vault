@@ -81,13 +81,20 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     and asks to compare it. "I've compared it" records "compared"; "Save without comparing" records "not-compared" and
     the nudge stays; Cancel sends nothing (`WriteCancelledError`). With no confirmer registered, the write is refused.
     A key that doesn't open the organization's existing data, or that has none, is "unverified": it is pinned only once
-    compared, so until then every write asks. A missing record (cleared storage, another browser) is a first sighting:
+    compared, so until then every write asks. Saving to it without comparing marks it (`doubted`): what this device
+    wrote under it then opens at the next sync, and must not count as evidence that pins it. The shape checks only
+    catch a careless swap: a server that forged the key can serve data it encrypted under it, so they never replace
+    the phrase. The gate is checked again after the user answers, and that second answer is the one acted on. A missing record (cleared storage, another browser) is a first sighting:
     never trusted, always asked. Writes waiting at the same time share one question only when they met the same key
     (`confirmFirstWrite` dedupes by organization id and pin): an answer given for one key's phrase never covers another.
   - **Organizations are tracked by id.** An organization that disappears from the sync is reported (never silently
     forgotten). An organization whose name (NFKC, case and spaces folded) is already another's, one the book knew or
     another in the same sync, and that didn't have that name on this device (a new id, a rename, both of two first seen
     together) is a look-alike: every write to it is blocked until the user reviews it, and the flag stays until then.
+    The review clears the flag only for the name it showed (`clearLookalike` compares it with the stored name), so a
+    rename while the dialog is open voids the approval. Names are decrypted from the same read of the book that is
+    written back, never from an earlier one. The book's dictionaries have no prototype, and an organization id that
+    isn't `[A-Za-z0-9-]` (or is `constructor`, `prototype`) never gets a record, so it is never written to.
     A rename is announced ("X is now called Y", the old name kept encrypted as `renamedFrom` until acknowledged), and
     a new organization on a device that already knew others gets a notice. None of this blocks reading.
   - **Routing never guesses.** New items default to the organization or collection the user is viewing; elsewhere to

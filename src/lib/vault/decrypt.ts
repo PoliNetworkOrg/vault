@@ -268,7 +268,8 @@ export async function decryptVault(
 ): Promise<Vault> {
   const orgKeys = new Map<string, SymmetricKey>()
   const orgPins = new Map<string, string>()
-  const organizationKeys: Vault["organizationKeys"] = {}
+  // Keyed by ids the server chooses: no prototype, so an organization id of "constructor" finds no key.
+  const organizationKeys = Object.create(null) as Vault["organizationKeys"]
 
   await Promise.all(
     sync.profile.organizations.map(async (organization) => {

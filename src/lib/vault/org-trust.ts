@@ -11,8 +11,11 @@ import {
   type TrustStore,
   type WriteConfirmation,
   bindNamespaceKey,
+  emptyBook,
   emptyRecord,
+  isRecordId,
   migrateLegacy,
+  recordMap,
   trustNamespace,
 } from "./org-trust-store"
 
@@ -97,11 +100,20 @@ export function shapeChecksPass(evidence: OrgKeyEvidence): boolean {
   return evidence.verified > 0 && evidence.failed === 0
 }
 
-/** The trust decision for one organization key: `pin` is null when the key couldn't be opened. */
-export function assessOrgKey(pin: string | null, stored: string | null, evidence: OrgKeyEvidence): OrgKeyTrust {
+/**
+ * The trust decision for one organization key: `pin` is null when the key couldn't be opened. `doubted` is the pin of
+ * a key this device saved to without comparing while it was unverified: data that opens under it may be this device's
+ * own, so it vouches for nothing ("no-data" unless something failed).
+ */
+export function assessOrgKey(
+  pin: string | null,
+  stored: string | null,
+  evidence: OrgKeyEvidence,
+  doubted?: string | null
+): OrgKeyTrust {
   if (pin === null) return { status: "unavailable" }
   if (stored !== null) return stored === pin ? { status: "trusted" } : { status: "changed" }
-  if (shapeChecksPass(evidence)) return { status: "trusted" }
+  if (shapeChecksPass(evidence) && doubted !== pin) return { status: "trusted" }
   return { status: "unverified", reason: evidence.failed > 0 ? "failed" : "no-data" }
 }
 
@@ -167,10 +179,9 @@ export function observe(
   current: readonly ObservedOrganization[],
   previousNames: ReadonlyMap<string, string | null> = new Map()
 ): Observation {
-  const before = book?.orgs ?? {}
+  const before = book?.orgs ?? recordMap()
   const firstSight = Object.keys(before).length === 0
-  const orgs: Record<string, OrgRecord> = {}
-  for (const [id, record] of Object.entries(before)) orgs[id] = { ...record }
+  const orgs = recordMap(Object.entries(before).map(([id, record]) => [id, { ...record }] as const))
   const present = new Set(current.map((organization) => organization.id))
   const organizations = new Map<string, OrgObservation>()
   const renamed: string[] = []
@@ -185,6 +196,8 @@ export function observe(
   for (const [id, known] of names) if (typeof known === "string") hold(known, id)
 
   for (const organization of current) {
+    // An id no record may have is never observed: the vault reports its key unavailable, and nothing is written.
+    if (!isRecordId(organization.id)) continue
     const stored = names.get(organization.id)
     const normalized = normalizeName(organization.name)
     const taken = [...(holders.get(normalized) ?? [])].some((id) => id !== organization.id)
@@ -208,7 +221,7 @@ export function observe(
       delete record.renamedFrom
       renamedFrom = null
     }
-    const trust = assessOrgKey(organization.pin, record.pin, organization.evidence)
+    const trust = assessOrgKey(organization.pin, record.pin, organization.evidence, record.doubted)
     // Pinned on reading so a later swap shows as a change; writing still asks first (`confirmed` stays null).
     if (organization.pin !== null && record.pin === null && trust.status === "trusted") record.pin = organization.pin
     if (names.get(organization.id) !== organization.name) renamed.push(organization.id)
@@ -233,8 +246,9 @@ export function observe(
 
 /**
  * Records one sync's organizations for this account (`observe`) and returns what the device knows about them. The
- * names are decrypted and encrypted first; the book is then read, changed and written in one step, so a confirmation
- * recorded meanwhile (another tab, a write) isn't lost.
+ * names are decrypted and encrypted first, from the very read of the book that is then changed and written in one
+ * step, so a confirmation recorded meanwhile (another tab, a write) isn't lost, and no name of one read is applied to
+ * another.
  */
 export async function observeOrganizations(
   store: TrustStore,
@@ -251,27 +265,47 @@ export async function observeOrganizations(
     new Set(current.map((organization) => organization.id))
   )
 
-  const names = new Map<string, string | null>()
-  const previousNames = new Map<string, string | null>()
-  const open = (name: string) =>
-    decryptString(name, keys.userKey).catch((error: unknown) => {
-      console.error(error)
-      return null
-    })
-  await Promise.all(
-    Object.entries(store.load(namespace)?.orgs ?? {}).flatMap(([id, record]) => [
-      ...(record.name ? [open(record.name).then((name) => names.set(id, name))] : []),
-      ...(record.renamedFrom ? [open(record.renamedFrom).then((name) => previousNames.set(id, name))] : []),
-    ])
-  )
+  // Every current name sealed up front, so nothing awaits between the last read of the book and its write.
   const sealed = new Map<string, string>()
   await Promise.all(
-    current
-      .filter((organization) => names.get(organization.id) !== organization.name)
-      .map(async (organization) => sealed.set(organization.id, await encryptString(organization.name, keys.userKey)))
+    current.map(async (organization) =>
+      sealed.set(organization.id, await encryptString(organization.name, keys.userKey))
+    )
   )
 
-  const result = observe(store.load(namespace), names, current, previousNames)
+  // The stored names, decrypted. Decrypting waits, and another tab may write the book meanwhile, so the book is read
+  // again after each wait, until every name it holds is decrypted (a few rounds at most). Names are then taken from
+  // that same read, never from an earlier one; a name still unknown counts as none, which can only flag a look-alike.
+  const opened = new Map<string, string | null>()
+  const sealedNames = (book: TrustBook | null) =>
+    Object.values(book?.orgs ?? {}).flatMap((record) => [record.name, record.renamedFrom ?? null])
+  let book = store.load(namespace)
+  for (let round = 0; round < 3; round++) {
+    const pending = [...new Set(sealedNames(book))].filter((name): name is string => name !== null && !opened.has(name))
+    if (pending.length === 0) break
+    await Promise.all(
+      pending.map(async (name) =>
+        opened.set(
+          name,
+          await decryptString(name, keys.userKey).catch((error: unknown) => {
+            console.error(error)
+            return null
+          })
+        )
+      )
+    )
+    book = store.load(namespace)
+  }
+  const names = new Map<string, string | null>()
+  const previousNames = new Map<string, string | null>()
+  for (const [id, record] of Object.entries(book?.orgs ?? {})) {
+    if (record.name && opened.has(record.name)) names.set(id, opened.get(record.name) ?? null)
+    if (record.renamedFrom && opened.has(record.renamedFrom)) {
+      previousNames.set(id, opened.get(record.renamedFrom) ?? null)
+    }
+  }
+
+  const result = observe(book, names, current, previousNames)
   for (const id of result.renamed) {
     const record = result.book.orgs[id]
     const name = sealed.get(id)
@@ -297,7 +331,7 @@ export function writeGate(record: OrgRecord | undefined, pin: string, evidence: 
   if (record?.pin && record.pin !== pin) return { kind: "changed" }
   if (record?.lookalike) return { kind: "lookalike" }
   if (record?.pin === pin && record.confirmed) return { kind: "allow" }
-  if (!record?.pin && !shapeChecksPass(evidence)) {
+  if (!record?.pin && (!shapeChecksPass(evidence) || record?.doubted === pin)) {
     return { kind: "confirm", unverified: evidence.failed > 0 ? "failed" : "no-data" }
   }
   return { kind: "confirm", unverified: null }
@@ -305,7 +339,7 @@ export function writeGate(record: OrgRecord | undefined, pin: string, evidence: 
 
 /** The record after the user confirmed writing with the key `pin`. A comparison already made is never downgraded. */
 export function confirmWrite(record: OrgRecord | undefined, pin: string, answer: WriteConfirmation): OrgRecord {
-  const base = record ?? emptyRecord()
+  const { doubted: _doubted, ...base } = record ?? emptyRecord()
   const keep = base.pin === pin && base.confirmed === "compared"
   return { ...base, pin, confirmed: keep ? "compared" : answer }
 }
@@ -368,6 +402,8 @@ export interface GuardedOrganization {
 
 export interface GuardContext {
   pinKey: CryptoKey | null | undefined
+  /** Opens the organization names the book keeps (`clearLookalike`); absent, a look-alike can't be approved. */
+  userKey?: SymmetricKey
   /** Unwraps an organization key with the account's private key. */
   unwrap: (encryptedKey: string) => Promise<Bytes>
   store: TrustStore
@@ -382,6 +418,11 @@ function requirePinKey(context: GuardContext): CryptoKey {
   return context.pinKey
 }
 
+/** An organization whose id can't key a record (`isRecordId`) can't be pinned, so it is never written to. */
+function requireRecordId(id: string) {
+  if (!isRecordId(id)) throw new UserFacingError("This organization's id isn't one this app accepts.")
+}
+
 /** Reads the account's book, changes one record and writes it back, in one step. */
 function updateRecord(
   context: GuardContext,
@@ -389,7 +430,8 @@ function updateRecord(
   id: string,
   change: (record: OrgRecord | undefined) => OrgRecord
 ) {
-  const book = context.store.load(namespace) ?? { orgs: {} }
+  requireRecordId(id)
+  const book = context.store.load(namespace) ?? emptyBook()
   book.orgs[id] = change(book.orgs[id])
   context.store.save(namespace, book)
 }
@@ -402,6 +444,7 @@ function updateRecord(
  */
 export async function orgKeyForWrite(organization: GuardedOrganization, context: GuardContext): Promise<SymmetricKey> {
   const pinKey = requirePinKey(context)
+  requireRecordId(organization.id)
   const namespace = await trustNamespace(pinKey)
   const check = (pin: string) => {
     const gate = writeGate(context.store.load(namespace)?.orgs[organization.id], pin, organization.evidence)
@@ -430,11 +473,16 @@ export async function orgKeyForWrite(organization: GuardedOrganization, context:
     unverified: gate.unverified,
   })
   if (!answer) throw new WriteCancelledError()
-  // The records may have changed while the user decided (another tab, a sync): check again before pinning.
-  check(pin)
+  // The records may have changed while the user decided (another tab, a sync): check again, and go by that answer.
+  const recheck = check(pin)
+  if (recheck.kind === "allow") return key
   // A key the shape checks couldn't vouch for is pinned only once its phrase was compared. Saved without comparing,
-  // this one write goes ahead and the next one asks again, as it did before this device had a first-write gate.
-  if (gate.unverified && answer !== "compared") return key
+  // this one write goes ahead and the next one asks again, as it did before this device had a first-write gate. What
+  // this write puts under the key opens under it at the next sync, so the key is marked: that data is no evidence.
+  if (recheck.unverified && answer !== "compared") {
+    updateRecord(context, namespace, organization.id, (record) => ({ ...(record ?? emptyRecord()), doubted: pin }))
+    return key
+  }
   updateRecord(context, namespace, organization.id, (record) => confirmWrite(record, pin, answer))
   return key
 }
@@ -457,13 +505,37 @@ export async function trustOrgKey(organization: GuardedOrganization, context: Gu
   }))
 }
 
+/** The organization was renamed while the user reviewed it: the approval was for a name it no longer has. */
+export class StaleReviewError extends UserFacingError {
+  constructor() {
+    super("This organization's name changed while you were reviewing it. Nothing was allowed: review it again.")
+  }
+}
+
 /**
  * The user reviewed a look-alike organization (checked with an owner that it is a different organization, or a
- * re-created one) and lets it be written to. Its first write still asks, as for any organization.
+ * re-created one) and lets it be written to. Its first write still asks, as for any organization. The approval holds
+ * only for `reviewedName`, the name the review showed: if the latest sync stored another one (the server renamed it
+ * while the dialog was open), nothing changes (`StaleReviewError`).
  */
-export async function clearLookalike(organizationId: string, context: GuardContext): Promise<void> {
+export async function clearLookalike(
+  organizationId: string,
+  reviewedName: string,
+  context: GuardContext
+): Promise<void> {
   const namespace = await trustNamespace(requirePinKey(context))
-  updateRecord(context, namespace, organizationId, (record) => ({ ...(record ?? emptyRecord()), lookalike: false }))
+  const sealed = context.store.load(namespace)?.orgs[organizationId]?.name ?? null
+  if (!sealed || !context.userKey) throw new StaleReviewError()
+  const stored = await decryptString(sealed, context.userKey).catch((error: unknown) => {
+    console.error(error)
+    return null
+  })
+  if (stored !== reviewedName) throw new StaleReviewError()
+  updateRecord(context, namespace, organizationId, (record) => {
+    // Renamed again while the name was being decrypted.
+    if (!record || record.name !== sealed) throw new StaleReviewError()
+    return { ...record, lookalike: false }
+  })
 }
 
 /** The user saw the notices: new organizations become known, renames and departures are no longer announced. */
