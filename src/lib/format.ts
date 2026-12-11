@@ -74,3 +74,18 @@ export function initialsOf(email: string | null): string {
   const letters = (parts.length > 1 ? [parts[0], parts[1]] : [local]).map((part) => part?.charAt(0) ?? "")
   return letters.join("").toUpperCase().slice(0, 2) || "?"
 }
+
+/** How long an item has been in the trash, for its row and its banner: "today", "yesterday", "3 days". */
+export function trashAge(deletedDate: string, now: number): string {
+  const deleted = new Date(deletedDate)
+  if (Number.isNaN(deleted.getTime())) return ""
+  const startOfDay = (time: number) => {
+    const date = new Date(time)
+    date.setHours(0, 0, 0, 0)
+    return date.getTime()
+  }
+  const days = Math.max(0, Math.round((startOfDay(now) - startOfDay(deleted.getTime())) / 86_400_000))
+  if (days === 0) return "today"
+  if (days === 1) return "yesterday"
+  return `${days} days`
+}

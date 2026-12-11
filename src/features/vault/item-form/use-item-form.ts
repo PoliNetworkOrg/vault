@@ -5,7 +5,7 @@ import { errorMessage } from "@/lib/errors"
 import { getKeys } from "@/lib/session"
 import { type Vault, type VaultItem, cipherKey, ownerKey } from "@/lib/vault/decrypt"
 import { type CreatableType, type ItemDraft, decryptDraft, draftChanged, emptyDraft } from "@/lib/vault/draft"
-import { ConflictError, createItem, storeCipher, updateItem } from "@/lib/vault/mutations"
+import { ConflictError, type SavedEdit, createItem, storeCipher, updateItem } from "@/lib/vault/mutations"
 import { vaultQuery } from "@/lib/vault/query"
 import { type DraftErrors, validateDraft } from "@/lib/vault/validate"
 
@@ -90,19 +90,18 @@ export function useItemForm(target: FormTarget, vault: Vault) {
     if (save.status === "error") setSave({ status: "idle" })
   }
 
-  /** Saves the draft; resolves to the saved item's id, or null when nothing was saved. */
-  async function submit(): Promise<string | null> {
+  /** Saves the draft; resolves to the saved item's id (and, for an edit, what it replaced), or null when not saved. */
+  async function submit(): Promise<{ id: string; edit: SavedEdit | null } | null> {
     if (!loaded || save.status === "saving") return null
     setSubmitted(true)
     if (Object.keys(errors).length > 0) return null
     setSave({ status: "saving" })
     try {
-      const cipher = loaded.item
-        ? await updateItem(loaded.item, loaded.original, loaded.draft, vault)
-        : await createItem(loaded.draft, vault)
+      const edit = loaded.item ? await updateItem(loaded.item, loaded.original, loaded.draft, vault) : null
+      const cipher = edit ? edit.cipher : await createItem(loaded.draft, vault)
       await storeCipher(queryClient, cipher)
       setSave({ status: "idle" })
-      return cipher.id
+      return { id: cipher.id, edit }
     } catch (error) {
       if (error instanceof ConflictError) {
         setSave({ status: "conflict" })

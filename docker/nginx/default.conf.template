@@ -21,8 +21,9 @@ server {
         return 200 "ok\n";
     }
 
-    # The Vaultwarden API. The admin panel (/admin) is deliberately not proxied.
-    location ~ ^/(api|identity|icons|notifications)(/|$) {
+    # The Vaultwarden API, and attachment downloads (the version history). The admin panel (/admin) is deliberately
+    # not proxied.
+    location ~ ^/(api|identity|icons|notifications|attachments)(/|$) {
         proxy_pass ${VAULTWARDEN_UPSTREAM};
         proxy_http_version 1.1;
         proxy_set_header Host $host;

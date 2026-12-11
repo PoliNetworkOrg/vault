@@ -43,12 +43,34 @@ same model:
   the organization allows it; read-only items say so.
 - A password generator (12 to 128 characters, chosen character sets, no ambiguous characters on request) and a
   strength meter, both in the browser.
-- Move items to the trash, restore them, and delete them permanently after a confirmation.
+- Deleting is trash-first: an item moves to the trash with an Undo in the toast, comes back from the trash in one click,
+  and is deleted forever only from the trash, after a confirmation. The trash shows how long each item has been there.
+- Password history in the item (masked, revealed on request, with the date each value was replaced), with Restore.
+- Version history for items edited in this client: who changed an item and when, a comparison of any earlier version
+  with the current one (hidden values stay masked until revealed), and restoring a whole version or a single field.
+  Every save shows an Undo in its toast. For organization items, the server's own event log is shown when the account
+  may read it.
 - Desktop, tablet and phone layouts; light, dark and system themes; reduced motion honoured.
 
 Items are encrypted in the browser before they are sent. An edit re-encrypts only what changed and keeps everything the
 client doesn't show (passkeys, password history, URI match settings, attachments…), and a stale edit is refused rather
 than overwriting a newer change.
+
+## Recovery
+
+What this client can bring back, and what it can't:
+
+- **The trash.** Deleting an item moves it to the trash, where it stays until someone deletes it forever (or the server
+  empties the trash, if `TRASH_AUTO_DELETE_DAYS` is set). Restoring it brings back everything, attachments included.
+- **Password history.** The server keeps the last 5 passwords and hidden custom field values of every item, whichever
+  app changed them. Restoring one is an edit, so the value it replaces joins the history.
+- **Versions.** Before each edit, this client saves the item as it was into an encrypted attachment on the item,
+  `version-history.pnvault.json`, encrypted like any Bitwarden attachment and readable by everyone who can read the item.
+  It keeps up to 30 versions, drops those older than 180 days, and always keeps the 5 most recent. Changes made in other
+  apps (the stock web vault, the browser extension, the mobile apps) aren't recorded, and the author of a version is
+  whoever the editing client says it is. Restoring a version is itself an edit, so it can be undone too.
+- **Items deleted forever** are erased from the server with their attachments, history included. Only a backup of the
+  server's database (and its attachments folder) can bring them back.
 
 ## Development
 
@@ -64,7 +86,7 @@ pnpm dev
 
 Open http://localhost:5173 and sign in as `tester@example.org` with the password `correct horse battery staple`.
 
-The dev server proxies `/api`, `/identity`, `/icons` and `/notifications` to `VAULT_PROXY_TARGET`, so the client
+The dev server proxies `/api`, `/identity`, `/icons`, `/notifications` and `/attachments` to `VAULT_PROXY_TARGET`, so the client
 talks to the server as if it were served by it. Point it at another server only with an account you can afford to
 test with.
 
@@ -114,7 +136,8 @@ integration tests, filling the provider's form over HTTP.
 There are two ways to run the client in front of a Vaultwarden server.
 
 **Docker image.** Every push to `main` publishes `ghcr.io/polinetworkorg/vault:latest` (amd64 and arm64). The image is
-nginx serving the build on port 8080 and proxying `/api`, `/identity`, `/icons` and `/notifications` to the server set in
+nginx serving the build on port 8080 and proxying `/api`, `/identity`, `/icons`, `/notifications` and `/attachments` to the
+server set in
 `VAULTWARDEN_UPSTREAM` (default `http://vaultwarden:80`), so the client stays same-origin. The admin panel is not
 proxied. `/healthz` answers for probes. This lets the client run on its own hostname next to the stock web vault, on
 the same server and data:
@@ -150,8 +173,8 @@ starts with a full-page navigation to `{DOMAIN}/identity/connect/authorize` (Vau
 that origin) and Vaultwarden always ends it at `{DOMAIN}/sso-connector.html`, which `public/sso-connector.html` hands
 to the app.
 
-When the client is served from another host than `DOMAIN` (with `/api`, `/identity`, `/icons` and `/notifications`
-proxied to the same Vaultwarden), the ingress of `DOMAIN` must send the end of the flow back to it:
+When the client is served from another host than `DOMAIN` (with `/api`, `/identity`, `/icons`, `/notifications` and
+`/attachments` proxied to the same Vaultwarden), the ingress of `DOMAIN` must send the end of the flow back to it:
 
 - requests to `{DOMAIN}/sso-connector.html` whose `state` parameter matches `_pnvault$` are redirected to
   `https://<client host>/sso-connector.html` with the same query. This client's states are 256 random bits in
@@ -170,7 +193,8 @@ src/
   lib/api/       Bitwarden client API calls and response types
   lib/session.ts sign-in (password and single sign-on), tokens, lock and unlock; keys stay in memory
   lib/sso.ts     single sign-on state, PKCE and the callback; lib/invite.ts organization invitation links
-  lib/vault/     decrypting a sync into view models, filters and search; drafts, edit payloads and writes
+  lib/vault/     decrypting a sync into view models, filters and search; drafts, edit payloads and writes;
+                 password and version history
   routes/        TanStack Router file routes: /login, /sso, /lock, /vault, /settings
   features/      pages: auth (sign-in, unlock), vault (list, item, item form, palette) and settings
   components/ui/ shared primitives

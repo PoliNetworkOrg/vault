@@ -46,9 +46,9 @@ function ToastItem({ toast }: { toast: Toast }) {
 
   useEffect(() => {
     if (persistent || paused) return
-    const timeout = setTimeout(() => dismissToast(toast.id), TOAST_DURATION)
+    const timeout = setTimeout(() => dismissToast(toast.id), toast.duration)
     return () => clearTimeout(timeout)
-  }, [toast.id, toast.version, persistent, paused])
+  }, [toast.id, toast.version, toast.duration, persistent, paused])
 
   return (
     <li
@@ -68,6 +68,18 @@ function ToastItem({ toast }: { toast: Toast }) {
           </p>
         )}
       </div>
+      {toast.action && (
+        <button
+          type="button"
+          onClick={() => {
+            dismissToast(toast.id)
+            toast.action?.onAction()
+          }}
+          className="-my-1 inline-flex h-8 shrink-0 items-center rounded-pn-2 px-2.5 text-sm font-medium text-accent transition-colors duration-[120ms] hover:bg-hover pointer-coarse:h-11"
+        >
+          {toast.action.label}
+        </button>
+      )}
       {persistent && (
         <button
           type="button"

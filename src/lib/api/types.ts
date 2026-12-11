@@ -96,6 +96,18 @@ export type CipherField = Open<{ name: string | null; value: string | null; type
 
 export type CipherPasswordHistory = Open<{ password: string; lastUsedDate: string }>
 
+/**
+ * An attachment as listed on its item. `fileName` is encrypted with the item's key; `key` is the attachment's own
+ * 64-byte key, encrypted with the item's key, and encrypts the contents. `url` carries a short-lived download token.
+ */
+export type CipherAttachment = Open<{
+  id: string
+  fileName: string
+  size: string | number
+  key?: string | null
+  url?: string | null
+}>
+
 export type CipherLogin = Open<{
   username: string | null
   password: string | null
@@ -140,6 +152,7 @@ export type Cipher = Open<{
   sshKey?: CipherSshKey | null
   fields?: CipherField[] | null
   passwordHistory?: CipherPasswordHistory[] | null
+  attachments?: CipherAttachment[] | null
 }>
 
 export const identityFields = [

@@ -7,7 +7,7 @@ import { EmptyState } from "@/components/ui/empty-state"
 import { Kbd } from "@/components/ui/kbd"
 import { MenuButton } from "@/components/ui/menu"
 import { cn } from "@/lib/cn"
-import { formatCount } from "@/lib/format"
+import { formatCount, trashAge } from "@/lib/format"
 import { isPlainKeyOutsideField, useSingleKeyShortcuts } from "@/lib/preferences"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { type CreatableType, creatableTypes } from "@/lib/vault/draft"
@@ -168,8 +168,18 @@ function FilterPills({ vault, filter }: { vault: Vault; filter: VaultFilter }) {
   )
 }
 
+/** In the trash, a row says how long the item has been there instead of its username. */
+function deletedSubtitle(deletedDate: string): string {
+  const age = trashAge(deletedDate, Date.now())
+  return `Deleted ${age === "today" || age === "yesterday" ? age : `${age} ago`}`
+}
+
 function ItemRow({ item, selected }: { item: VaultItem; selected: boolean }) {
-  const subtitle = item.broken ? "Couldn't decrypt" : itemSubtitle(item)
+  const subtitle = item.broken
+    ? "Couldn't decrypt"
+    : item.deletedDate
+      ? deletedSubtitle(item.deletedDate)
+      : itemSubtitle(item)
   return (
     <div
       className={cn(

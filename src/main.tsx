@@ -9,7 +9,7 @@ import { acceptPendingInvite, captureInvite } from "@/lib/invite"
 import { getStatus, subscribe } from "@/lib/session"
 import { captureSsoCallback } from "@/lib/sso"
 import { startThemeSync } from "@/lib/theme"
-import { toast } from "@/lib/toast"
+import { dismissAllToasts, toast } from "@/lib/toast"
 
 import { createAppRouter } from "./router"
 
@@ -26,6 +26,8 @@ const router = createAppRouter(queryClient)
 // Decrypted data lives only while the vault is unlocked. On lock or sign-out the route guards first move the page to
 // the lock or sign-in screen, so the vault page unmounts instead of refetching, then the cache is dropped.
 subscribe(() => {
+  // An Undo toast holds the values it would put back: it goes at once, with the rest of the decrypted data.
+  if (getStatus() !== "unlocked") dismissAllToasts()
   router
     .invalidate()
     .catch((error: unknown) => console.error(error))

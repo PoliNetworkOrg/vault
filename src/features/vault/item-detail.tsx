@@ -4,12 +4,13 @@ import { type ReactNode, useId, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { InlineAlert } from "@/components/ui/inline-alert"
 import { CipherType, FieldType } from "@/lib/api/types"
-import { formatDateTime, groupCardNumber } from "@/lib/format"
+import { formatDateTime, groupCardNumber, trashAge } from "@/lib/format"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { typeLabels } from "@/lib/vault/filter"
 import { safeHref } from "@/lib/vault/validate"
 
 import { CustomFieldRow, FieldGroup, FieldRow, HiddenFieldRow } from "./field-row"
+import { HistorySection } from "./history/history-section"
 import { ItemActions, canEditItem } from "./item-actions"
 import { ItemIcon } from "./item-icon"
 import { RepromptPrompt } from "./reprompt-gate"
@@ -187,6 +188,15 @@ function Metadata({ item }: { item: VaultItem }) {
   )
 }
 
+/** "In the trash for 12 days, since 28 Nov 2026, 09:10." Trash is kept until someone deletes the item forever. */
+function trashBanner(deletedDate: string): string {
+  const age = trashAge(deletedDate, Date.now())
+  const since = formatDateTime(deletedDate)
+  return age === "today" || age === "yesterday"
+    ? `Moved to the trash ${age}, ${since}.`
+    : `In the trash for ${age}, since ${since}.`
+}
+
 interface ItemDetailProps {
   item: VaultItem
   vault: Vault
@@ -239,6 +249,7 @@ export function ItemDetail({
         </FieldGroup>
       )}
       <CustomFields item={item} />
+      <HistorySection item={item} vault={vault} />
     </>
   )
 
@@ -290,9 +301,7 @@ export function ItemDetail({
           <div className="hidden shrink-0 shell:flex">{actions("hero")}</div>
         </header>
 
-        {item.deletedDate && (
-          <InlineAlert tone="warning">In the trash since {formatDateTime(item.deletedDate)}.</InlineAlert>
-        )}
+        {item.deletedDate && <InlineAlert tone="warning">{trashBanner(item.deletedDate)}</InlineAlert>}
         {!item.canEdit && !item.broken && !item.deletedDate && (
           <InlineAlert tone="info">Read only: your organization lets you see this item but not change it.</InlineAlert>
         )}
