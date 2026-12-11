@@ -7,7 +7,9 @@ import { describe, expect, it } from "vite-plus/test"
 import { type Cipher, CipherType, FieldType } from "@/lib/api/types"
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
-import { ShareRefusedError, buildShareRequest } from "./share"
+import { HISTORY_FILE_NAME, serializeHistoryFile } from "./history"
+import { type BuildShareOptions, ShareRefusedError, buildShareRequest as build } from "./share"
+import type { AttachmentReader } from "./share-guard"
 import { unmodelledEncStrings } from "./share-guard"
 import { decryptUri } from "./uri-checksum"
 
@@ -67,8 +69,21 @@ function expectReencrypted(before: unknown, after: unknown, oldKey: Buffer, newK
   return 0
 }
 
+/** The item's version history file, as the server serves it: this item's, and empty. */
+const historyContents = (id: string) => new TextEncoder().encode(serializeHistoryFile(id, []))
+/** Downloads stand-in: every attachment holds this item's history (the real download is tested in edit-history). */
+const readHistory: AttachmentReader = async (cipherId) => historyContents(cipherId)
+
+function buildShareRequest(options: BuildShareOptions) {
+  return build({ readAttachment: readHistory, ...options })
+}
+
+/** The raw 64-byte key of the history file in `personalItem`, wrapped under the key passed there. */
+let historyKey: Buffer
+
 function personalItem(userKey: Buffer): Cipher {
   const e = (text: string) => encrypt(text, userKey)
+  historyKey = node.randomBytes(64)
   return {
     object: "cipherDetails",
     id: "item-1",
@@ -89,9 +104,7 @@ function personalItem(userKey: Buffer): Cipher {
     deletedDate: null,
     archivedDate: null,
     futureTopLevel: { kept: true, label: "plain text stays" },
-    attachments: [
-      { id: "att-1", fileName: e("scan.pdf"), key: encrypt(node.randomBytes(64), userKey), size: "42", url: "x" },
-    ],
+    attachments: [{ id: "att-1", fileName: e(HISTORY_FILE_NAME), key: encrypt(historyKey, userKey), size: "42" }],
     login: {
       username: e("someone"),
       password: e("hunter2"),
@@ -102,19 +115,6 @@ function personalItem(userKey: Buffer): Cipher {
       uris: [
         { uri: e("https://mail.example.org"), match: 3, uriChecksum: e(sha256("https://mail.example.org")) },
         { uri: e("androidapp://org.example.mail"), match: null, uriChecksum: null, futureUriField: 7 },
-      ],
-      fido2Credentials: [
-        {
-          credentialId: e("credential"),
-          keyType: e("public-key"),
-          keyAlgorithm: e("ECDSA"),
-          keyCurve: e("P-256"),
-          keyValue: e("private key material"),
-          rpId: e("example.org"),
-          counter: e("0"),
-          discoverable: e("true"),
-          creationDate: "2026-01-01T00:00:00.000Z",
-        },
       ],
     },
     fields: [
@@ -187,14 +187,13 @@ describe("buildShareRequest", () => {
       collectionIds: _ci,
       ...stored
     } = kept
-    // name, notes; username, password, totp, uri; 2 URIs and a checksum; 8 passkey values; 3 field values; history
-    expect(expectReencrypted(stored, sent, userKey, orgKey)).toBe(21)
+    // name, notes; username, password, totp, uri; 2 URIs and a checksum; 3 field values; history
+    expect(expectReencrypted(stored, sent, userKey, orgKey)).toBe(13)
 
-    // Attachment keys and names are wrapped again; the files themselves don't change.
+    // The history file's key is wrapped again, with its name; the file itself doesn't change.
     const rewrapped = (attachments2 as Record<string, { fileName: string; key: string }>)["att-1"]!
-    const attachment = cipher.attachments![0]!
-    expect(decrypt(rewrapped.fileName, orgKey).toString()).toBe("scan.pdf")
-    expect(decrypt(rewrapped.key, orgKey).equals(decrypt(attachment.key, userKey))).toBe(true)
+    expect(decrypt(rewrapped.fileName, orgKey).toString()).toBe(HISTORY_FILE_NAME)
+    expect(decrypt(rewrapped.key, orgKey).equals(historyKey)).toBe(true)
   })
 
   it("on an older server, only wraps the item key again for an item with its own key", async () => {
@@ -225,14 +224,13 @@ describe("buildShareRequest", () => {
     const { sent, attachments2 } = sentParts(request.cipher)
     const { key: _key, ...stored } = storedParts(cipher)
     const { key: _sentKey, ...sentValues } = sent
-    // name, notes; username, password, totp, uri; 2 URIs and a checksum; 8 passkey values; 3 field values; history.
+    // name, notes; username, password, totp, uri; 2 URIs and a checksum; 3 field values; history.
     // The checksum that verified is carried over; the missing one stays missing (`vouchedUris`).
-    expect(expectReencrypted(stored, sentValues, userKey, raw)).toBe(21)
+    expect(expectReencrypted(stored, sentValues, userKey, raw)).toBe(13)
 
-    // Attachment keys and names are wrapped under the new item key; the files don't change.
-    const attachment = cipher.attachments![0]!
-    expect(decrypt(attachments2!["att-1"]!.fileName, raw).toString()).toBe("scan.pdf")
-    expect(decrypt(attachments2!["att-1"]!.key, raw).equals(decrypt(attachment.key, userKey))).toBe(true)
+    // The history file's key and name are wrapped under the new item key; the file doesn't change.
+    expect(decrypt(attachments2!["att-1"]!.fileName, raw).toString()).toBe(HISTORY_FILE_NAME)
+    expect(decrypt(attachments2!["att-1"]!.key, raw).equals(historyKey)).toBe(true)
     // Nothing is left under the organization key itself, but the item key.
     expect(() => decrypt(sent.name, orgKey)).toThrow(/MAC/)
   })
@@ -249,10 +247,8 @@ describe("buildShareRequest", () => {
     const { key: _key, ...stored } = storedParts(withKey)
     const { key: _sentKey, ...sentValues } = sent
     // Everything, checksums included, now under the new item key.
-    expect(expectReencrypted(stored, sentValues, oldItemKey, raw)).toBe(21)
-    expect(decrypt(attachments2!["att-1"]!.key, raw).equals(decrypt(withKey.attachments![0]!.key, oldItemKey))).toBe(
-      true
-    )
+    expect(expectReencrypted(stored, sentValues, oldItemKey, raw)).toBe(13)
+    expect(decrypt(attachments2!["att-1"]!.key, raw).equals(historyKey)).toBe(true)
   })
 
   it("refuses rather than lose part of the item", async () => {
@@ -267,7 +263,7 @@ describe("buildShareRequest", () => {
       }
     }
 
-    // An attachment from before attachment keys would need its file uploaded again; one without a name is damaged.
+    // An attachment from before attachment keys, or one without a name.
     await refuse({ ...cipher, attachments: [{ id: "old", fileName: cipher.name, key: null }] })
     await refuse({ ...cipher, attachments: [{ id: "old", fileName: null, key: cipher.name }] })
     // A value that doesn't open with the user key.

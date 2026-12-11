@@ -16,7 +16,7 @@ import { identityLabels } from "./validate"
 export { RestoreError } from "./snapshot"
 export type { ItemSnapshot, SnapshotField } from "./snapshot"
 
-export const HISTORY_FILE_NAME = "version-history.pnvault.json"
+export { HISTORY_FILE_NAME } from "./history-file-name"
 export const HISTORY_FORMAT = "pnvault.version-history"
 export const HISTORY_FORMAT_VERSION = 1
 

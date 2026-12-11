@@ -12,6 +12,7 @@ import { ShareRefusedError, itemKeysEnabled, newItemKey, rekeyItem } from "./ite
 import { orgWriteKey } from "./org-guard"
 import { type CipherRequest, buildCipherRequest } from "./payload"
 import { vaultQuery } from "./query"
+import { inspectMove } from "./share-guard"
 import { type ItemSnapshot, sameSnapshot, snapshotFromDraft } from "./snapshot"
 
 /** The history code (parsing, attachments) loads with the first edit, not with the vault. */
@@ -72,23 +73,29 @@ export async function createItem(draft: ItemDraft, vault: Vault): Promise<Cipher
 
 /**
  * An item without a key of its own gets one with its next edit, as current Bitwarden clients do: the whole edit
- * (built under the owner's key) is encrypted again under a new item key wrapped under `owner`, attachments' keys and
- * names (the old history files included) re-wrapped (`rekeyItem`). A website keeps a checksum only if its own verified:
- * one the user typed in this edit has a fresh one (`buildCipherRequest`), one left as it was keeps what it had, and none
- * is computed for a value the user didn't type (`vouchedUris`). `attachments` are
- * the item's as the server listed them just now. If anything can't be re-encrypted faithfully the edit goes ahead
- * without the migration; null then.
+ * (built under the owner's key) is encrypted again under a new item key wrapped under `owner`, its version history
+ * files re-wrapped (`rekeyItem`). A website keeps a checksum only if its own verified: one the user typed in this edit
+ * has a fresh one (`buildCipherRequest`), one left as it was keeps what it had, and none is computed for a value the
+ * user didn't type (`vouchedUris`). `attachments` are the item's as the server listed them just now.
+ *
+ * Re-encrypting under a new key is what a move into an organization does, so it passes the same guard first
+ * (`inspectMove` in `share-guard.ts`): otherwise a value the server planted where the view doesn't show it would come
+ * out verifying under the item's own key, laundered for the next move. An item the guard refuses, or that can't be
+ * re-encrypted faithfully, is edited without the migration; null then.
  */
 async function migrateToItemKey(
+  id: string,
   body: CipherRequest,
   attachments: Cipher["attachments"],
   keys: { owner: SymmetricKey; item: SymmetricKey }
 ): Promise<{ body: CipherRequest; key: SymmetricKey } | null> {
+  const inspection = await inspectMove({ ...body, id, attachments }, keys.item)
+  if (inspection.obstacle !== null) return null
   const itemKey = await newItemKey(keys.owner)
   try {
     const rekeyed = await rekeyItem({
       body,
-      attachments: attachments ?? [],
+      attachments: inspection.attachments,
       from: keys.item,
       to: itemKey,
     })
@@ -145,7 +152,7 @@ export async function updateItem(
   })
   let writeKey = keys.item
   if (!cipher.key && (await itemKeysEnabled())) {
-    const migrated = await migrateToItemKey(body, current.attachments, keys)
+    const migrated = await migrateToItemKey(cipher.id, body, current.attachments, keys)
     if (migrated) {
       body = migrated.body
       writeKey = migrated.key

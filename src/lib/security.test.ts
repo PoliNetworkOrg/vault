@@ -84,7 +84,7 @@ describe("icon requests (H1)", () => {
   it("skips a website equal to another value of the item, as a swapped-in secret would be", () => {
     const item = login("example.org")
     expect(iconHost({ ...item, login: { ...item.login!, password: "example.org" } })).toBeNull()
-    expect(iconHost({ ...item, fields: [{ name: "PIN", value: "Example.org", type: 1 }] })).toBeNull()
+    expect(iconHost({ ...item, fields: [{ name: "PIN", value: "Example.org", type: 1, linkedId: null }] })).toBeNull()
   })
 
   it("skips app URIs", () => {

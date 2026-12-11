@@ -12,7 +12,7 @@ import {
   vouchedUris,
 } from "./item-key"
 import { type CipherRequest, responseOnly } from "./payload"
-import { shareObstacle } from "./share-guard"
+import { type AttachmentReader, inspectMove } from "./share-guard"
 
 export { ShareRefusedError }
 
@@ -37,6 +37,8 @@ export interface BuildShareOptions {
    * key wrapped again.
    */
   itemKey: NewItemKey | null
+  /** Downloads the item's attachments for the move guard; `readAttachment` unless a test passes its own. */
+  readAttachment?: AttachmentReader
 }
 
 /**
@@ -49,14 +51,14 @@ export interface BuildShareOptions {
  *   fields and fields from newer servers included), is decrypted with the key that encrypts it now (its old item key,
  *   else the user key; MAC verified) and encrypted under the new item key with a fresh IV. Attachment keys and names,
  *   the version history file's included, are wrapped again through `attachments2`; their files are encrypted with
- *   their own key and don't change.
+ *   their own key and don't change. Only the item's version history files may go along (`share-guard.ts`).
  * - Without (older servers): an item with its own key keeps every value and only has its key wrapped again; any
  *   other item has every value re-encrypted under the organization key, attachments as above.
  *
  * Either way a website keeps a checksum only if its own verified (`vouchedUris`): the move never computes one, which
  * would vouch for a value the server may have moved into the website.
  *
- * An attachment from before attachment keys can't be moved without uploading it again, so such an item is refused.
+ * Any attachment other than the item's own version history refuses the move (`share-guard.ts`).
  * Anything that can't be re-encrypted (a value that doesn't open, an asymmetric value) refuses the whole move rather
  * than send an item the organization can't read.
  */
@@ -68,18 +70,20 @@ export async function buildShareRequest({
   collectionIds,
   userId,
   itemKey,
+  readAttachment,
 }: BuildShareOptions): Promise<ShareRequest> {
   if (cipher.organizationId) throw new ShareRefusedError("This item already belongs to an organization.")
   if (cipher.deletedDate) throw new ShareRefusedError("Restore the item from the trash before moving it.")
   if (collectionIds.length === 0) throw new ShareRefusedError("Choose at least one collection.")
-  // Only what the user can see in the item is moved: nothing planted outside the modelled fields (`share-guard.ts`).
-  const obstacle = await shareObstacle(cipher, userKey)
-  if (obstacle) throw new ShareRefusedError(obstacle)
+  // Only what the user can see in the item, or what is checked to be what its place says, is moved: nothing planted
+  // where the view doesn't show it (`share-guard.ts`). The attachments go as the guard checked them.
+  const inspection = await inspectMove(cipher, userKey, readAttachment)
+  if (inspection.obstacle !== null) throw new ShareRefusedError(inspection.obstacle)
+  const { attachments } = inspection
 
   const base: Record<string, unknown> = Object.fromEntries(
     Object.entries(cipher).filter(([field]) => !responseOnly.has(field))
   )
-  const attachments = cipher.attachments ?? []
 
   let oldItemKey: { raw: Uint8Array<ArrayBuffer>; key: SymmetricKey } | null = null
   if (cipher.key) {
@@ -107,7 +111,7 @@ export async function buildShareRequest({
   } else {
     const reencrypt = reencryptor(userKey, orgKey)
     body = (await reencryptTree(await vouchedUris(base, userKey), reencrypt)) as Record<string, unknown>
-    if (attachments.length > 0) body.attachments2 = await rewrapAttachments(attachments, reencrypt)
+    if (attachments.length > 0) body.attachments2 = await rewrapAttachments(attachments, orgKey)
   }
 
   return {

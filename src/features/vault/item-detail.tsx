@@ -18,7 +18,7 @@ import { formatDateTime, groupCardNumber, trashAge } from "@/lib/format"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { typeLabels } from "@/lib/vault/filter"
 import { itemAccess, itemLocation, organizationOf, personalOwnershipRestricted } from "@/lib/vault/organizations"
-import { safeHref } from "@/lib/vault/validate"
+import { linkedFieldLabel, safeHref } from "@/lib/vault/validate"
 
 import { CustomFieldRow, FieldGroup, FieldRow, HiddenFieldRow } from "./field-row"
 import { HistorySection } from "./history/history-section"
@@ -136,18 +136,35 @@ function SshKeyFields({ item }: { item: VaultItem }) {
 }
 
 function CustomFields({ item }: { item: VaultItem }) {
-  const fields = item.fields.filter((field) => field.type !== FieldType.Linked)
+  const fields = item.fields
   if (fields.length === 0) return null
   return (
     <FieldGroup title="Custom fields">
       {fields.map((field, index) => {
         const label = field.name || "Untitled"
+        if (field.type === FieldType.Linked) {
+          // No value of its own: Bitwarden's apps fill it in from another field when they autofill.
+          const target = linkedFieldLabel(field.linkedId)
+          return (
+            <CustomFieldRow key={index} label={label}>
+              <p className="text-sm text-fg-muted">{target ? `Linked to ${target}` : "Linked to another field"}</p>
+            </CustomFieldRow>
+          )
+        }
         if (field.type === FieldType.Hidden && !item.viewPassword) {
           // Like the password: the value never reaches the page.
           return <HiddenFieldRow key={index} label={label} />
         }
         if (field.type === FieldType.Boolean) {
           return <FieldRow key={index} label={label} value={field.value === "true" ? "Yes" : "No"} />
+        }
+        if (!field.value) {
+          // A name without a value is still shown: whatever the item holds is on screen.
+          return (
+            <CustomFieldRow key={index} label={label}>
+              <p className="text-sm text-fg-muted">Empty</p>
+            </CustomFieldRow>
+          )
         }
         return (
           <FieldRow

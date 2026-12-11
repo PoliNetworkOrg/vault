@@ -81,20 +81,28 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     fall back to the personal vault when an organization was required. The organization and collections of a write
     come from the user's explicit choice in the form, or from the stored item, never from decrypted or other
     untrusted data. Moving an item out of an organization is not supported.
-  - **A move hands over only what the user can see.** `shareObstacle` (`src/lib/vault/share-guard.ts`) runs first in
-    `buildShareRequest`, before any key is unwrapped or value re-encrypted, and refuses an item with an EncString
-    outside the modelled fields (`knownPaths`) or a website hidden for its invalid checksum: a server could plant
-    other items' values there and read them back under the organization's key. Extend `knownPaths` only for fields
-    the item view shows, and keep it covering everything a move re-encrypts (`rekeyItem`; attachments, the history
-    file's included, are re-wrapped explicitly).
+  - **A move hands over only what the user can see.** A change of key (a move into an organization, an edit giving
+    an item its own key) decrypts every value and encrypts it again under a key others may hold, so a server that
+    planted another value there (another item's key, the account's private key) would read it back. `inspectMove`
+    (`src/lib/vault/share-guard.ts`) runs first in `shareItem`, `buildShareRequest` and `migrateToItemKey`. Every place
+    a change of key re-encrypts is in `movePolicy`, as `shown` (the item view shows it, secrets behind Show), `checked`
+    (it must decrypt to its kind: a 64-byte item key, a TOTP key that parses, a checksum that matches, a yes/no field
+    that is "true" or "false", a linked field without a value), `replaced` or `refused` (passkeys, which this client
+    doesn't show). An EncString anywhere else, a section of another item type, or any attachment other than the
+    item's own version history (its name, a 64-byte key, and contents that download, MAC-verify and parse as this
+    item's history) refuses the move; a migrating edit then goes ahead without the migration, so this client never
+    launders a planted value under a fresh item key. History files are re-wrapped from their checked key with a fresh
+    encryption of the constant name, never from what the server sent. A personal item always shows its password (the
+    server's `viewPassword` applies to organizations only). Add a place to `movePolicy` only with its rendering or its
+    check: `share-guard.test.ts` renders the item view and plants a foreign value in every place.
 - **Every item gets a key of its own.** New items, items moved into an organization and keyless items on their next
   edit get a 64-byte item key from `crypto.getRandomValues`, wrapped as a type 2 EncString under the owner's key (the
   user key, or the organization key from `orgWriteKey`) by `newItemKey` (`src/lib/vault/item-key.ts`); only 64-byte
   item keys are accepted. Gate: the server's `/api/config` version is 2024.2.0 or later (`itemKeysEnabled`, as the
   Bitwarden clients check it); if it can't be read, write without item keys, never guess. Re-keying an item
-  (`rekeyItem`) re-encrypts the whole encrypted item as the server sent it and re-wraps every attachment in the same
-  request (`attachments2`); an attachment without a key of its own or a value that doesn't open refuses the move into
-  an organization, and makes an edit go ahead without migrating. A migrating edit keeps the history order below, with
+  (`rekeyItem`) re-encrypts the whole encrypted item as the server sent it, after the move guard above, and re-wraps
+  its checked history files in the same request (`attachments2`); anything the guard refuses or a value that doesn't
+  open refuses the move into an organization, and makes an edit go ahead without migrating. A migrating edit keeps the history order below, with
   the new history file uploaded under the new item key. A change of key never creates a checksum (`vouchedUris`): a
   website keeps one only if it verified under the old key, one without stays without (no icon), one with an invalid
   checksum is dropped, and `login.uri` is the first website kept, never the server's copy.
@@ -114,7 +122,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   organizations). Keep the order in `updateItem`: upload the new history file, send the edit, then delete the old
   files; a refused edit deletes the new file. Restores and Undo go through `updateItem` like any edit, so they need
   the same permissions (edit and see passwords) and the same key; reading history uses `readKeyFor` and never
-  encrypts. Moving an item into an organization re-wraps its attachments, history included, or refuses the move.
+  encrypts. Moving an item into an organization re-wraps its history files, checked to be this item's history, or
+  refuses the move; the move dialog says the history goes along.
 - **Drafts live in React state only.** Not in storage, the URL (only `?edit=true` or `?create=<type>`) or the query
   cache; locking unmounts the form and discards them. Inputs in the item form set `autoComplete="off"` and
   `spellCheck={false}`, so typed values reach neither the browser's autofill history nor a spell-checking service.

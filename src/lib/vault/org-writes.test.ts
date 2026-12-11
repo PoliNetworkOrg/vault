@@ -11,11 +11,15 @@ import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-ke
 let userKey: SymmetricKey
 const sent: string[] = []
 const orgWriteKey = vi.fn()
+/** The item as the server lists it now: what `GET /api/ciphers/{id}` answers. */
+let current: Cipher | null = null
 
 vi.mock("@/lib/session", () => ({
   getKeys: () => ({ userKey, privateKey: null, localPasswordHash: "" }),
   authedFetch: (path: string, init?: RequestInit) => {
-    sent.push(`${init?.method ?? "GET"} ${path}`)
+    const call = `${init?.method ?? "GET"} ${path}`
+    sent.push(call)
+    if (current && call === `GET /api/ciphers/${current.id}`) return Promise.resolve(structuredClone(current))
     return Promise.reject(new Error("No server in this test"))
   },
 }))
@@ -62,6 +66,7 @@ describe("moving an item into an organization", () => {
   beforeEach(async () => {
     userKey = await importSymmetricKey(new Uint8Array(node.randomBytes(64)))
     sent.length = 0
+    current = null
     orgWriteKey.mockReset()
   })
   afterEach(() => vi.clearAllMocks())
@@ -71,21 +76,45 @@ describe("moving an item into an organization", () => {
     const planted = await personalItem({
       futureTopLevel: await encryptString("another item's password", userKey),
     } as Partial<Cipher>)
+    current = planted
     const item = await decryptCipher(planted, userKey)
     await expect(shareItem(item, vault, { organizationId: "org-1", collectionIds: ["col-1"] })).rejects.toBeInstanceOf(
       ShareRefusedError
     )
     expect(orgWriteKey).not.toHaveBeenCalled()
-    expect(sent).toEqual([])
+    expect(sent).toEqual(["GET /api/ciphers/item-1"])
+  })
+
+  it("refuses an attachment the server lists only now, before asking anything (A-01)", async () => {
+    // The vault's copy has no attachment; the server's answer at the move has one holding another item's key.
+    const stored = await personalItem()
+    current = {
+      ...stored,
+      attachments: [
+        {
+          id: "att-1",
+          fileName: await encryptString("version-history.pnvault.json", userKey),
+          key: await encryptString("another item's key", userKey),
+          size: "100",
+        },
+      ],
+    }
+    const item = await decryptCipher(stored, userKey)
+    await expect(shareItem(item, vault, { organizationId: "org-1", collectionIds: ["col-1"] })).rejects.toThrow(
+      /attachments/
+    )
+    expect(orgWriteKey).not.toHaveBeenCalled()
+    expect(sent).toEqual(["GET /api/ciphers/item-1"])
   })
 
   it("asks the guardrail for the key of a move it doesn't refuse", async () => {
     orgWriteKey.mockRejectedValue(new Error("cancelled"))
-    const item = await decryptCipher(await personalItem(), userKey)
+    current = await personalItem()
+    const item = await decryptCipher(current, userKey)
     await expect(shareItem(item, vault, { organizationId: "org-1", collectionIds: ["col-1"] })).rejects.toThrow(
       "cancelled"
     )
     expect(orgWriteKey).toHaveBeenCalledWith(vault, "org-1")
-    expect(sent).toEqual([])
+    expect(sent).toEqual(["GET /api/ciphers/item-1"])
   })
 })

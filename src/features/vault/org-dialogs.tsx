@@ -89,8 +89,8 @@ export function ShareDialog({
         dismissOnBackdrop={false}
         description={
           <p>
-            Everyone with access to the collections you choose will see this item, and members who manage them can
-            change it. Items can't be moved back to My vault.
+            Everyone with access to the collections you choose will see this item and its version history, and members
+            who manage them can change it. Items can't be moved back to My vault.
           </p>
         }
       >

@@ -14,11 +14,20 @@
  * whose version can't be read, gets items without keys, which every client reads.
  */
 import { apiFetch } from "@/lib/api/client"
-import type { CipherAttachment, CipherLoginUri } from "@/lib/api/types"
-import { DecryptionError, EncType, decryptBytes, encryptBytes, parseEncString } from "@/lib/crypto/enc-string"
+import type { CipherLoginUri } from "@/lib/api/types"
+import {
+  DecryptionError,
+  EncType,
+  decryptBytes,
+  encryptBytes,
+  encryptString,
+  parseEncString,
+} from "@/lib/crypto/enc-string"
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { UserFacingError } from "@/lib/user-error"
 
+import { HISTORY_FILE_NAME } from "./history-file-name"
+import type { MovableAttachment } from "./share-guard"
 import { decryptUri } from "./uri-checksum"
 
 export const ITEM_KEY_MIN_SERVER_VERSION = "2024.2.0"
@@ -159,28 +168,23 @@ export async function vouchedUris(body: Record<string, unknown>, key: SymmetricK
   }
 }
 
-/** Attachment keys and names re-encrypted for `attachments2`; their files are encrypted with their own keys. */
+/**
+ * Attachment keys and names for `attachments2`, under `to`: only version history files that passed the move guard
+ * (`inspectMove` in `share-guard.ts`), each re-wrapped from its checked 64-byte key with a fresh encryption of the
+ * constant file name, never from what the server sent. The files are encrypted with their own keys and don't change.
+ */
 export async function rewrapAttachments(
-  attachments: readonly CipherAttachment[],
-  reencrypt: (value: string) => Promise<string>
+  attachments: readonly MovableAttachment[],
+  to: SymmetricKey
 ): Promise<Record<string, { fileName: string; key: string }>> {
-  if (attachments.some((attachment) => !attachment.key)) {
-    throw new ShareRefusedError(
-      "This item has an attachment in an older format that would have to be uploaded again. Download it, " +
-        "remove it from the item, move the item, then attach it again."
-    )
-  }
-  if (attachments.some((attachment) => !attachment.fileName)) {
-    throw new ShareRefusedError("This item has a damaged attachment without a name. Remove it first.")
-  }
   const entries = await Promise.all(
     attachments.map(
       async (attachment) =>
         [
           attachment.id,
           {
-            fileName: await reencrypt(attachment.fileName as string),
-            key: await reencrypt(attachment.key as string),
+            fileName: await encryptString(HISTORY_FILE_NAME, to),
+            key: await encryptBytes(attachment.key, to),
           },
         ] as const
     )
@@ -191,8 +195,8 @@ export async function rewrapAttachments(
 export interface RekeyOptions {
   /** The item's fields as a request body, every value encrypted under `from`. Its `key` field is replaced. */
   body: Record<string, unknown>
-  /** The item's attachments as the server listed them, keys and names under `from`. */
-  attachments: readonly CipherAttachment[]
+  /** The item's attachments, checked by the move guard (`inspectMove`): its version history files. */
+  attachments: readonly MovableAttachment[]
   /** The key the item's values are encrypted with now: its item key, or its owner's key for an item without one. */
   from: SymmetricKey
   /** The new item key. */
@@ -211,6 +215,6 @@ export async function rekeyItem({ body, attachments, from, to }: RekeyOptions): 
   const reencrypt = reencryptor(from, to.key)
   const { key: _previous, attachments2: _attachments2, ...values } = body
   const rekeyed = (await reencryptTree(await vouchedUris(values, from), reencrypt)) as Record<string, unknown>
-  if (attachments.length > 0) rekeyed.attachments2 = await rewrapAttachments(attachments, reencrypt)
+  if (attachments.length > 0) rekeyed.attachments2 = await rewrapAttachments(attachments, to.key)
   return { ...rekeyed, key: to.wrapped }
 }

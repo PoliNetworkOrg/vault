@@ -73,7 +73,7 @@ same model:
 - Desktop, tablet and phone layouts; light, dark and system themes; reduced motion honoured.
 
 Items are encrypted in the browser before they are sent. An edit re-encrypts only what changed and keeps everything the
-client doesn't show (passkeys, password history, URI match settings, attachments…), and a stale edit is refused rather
+client doesn't show (passkeys, URI match settings, attachments…), and a stale edit is refused rather
 than overwriting a newer change.
 
 ### Account settings that need another Bitwarden client
@@ -117,13 +117,23 @@ encryption, server version 2024.2.0 and later):
   EncString (AES-256-CBC with a fresh IV, HMAC-SHA256) under the key of its owner: the user key, or the
   organization's key through the guardrail. Its values, attachment keys and version history are encrypted under it.
 - Moving a personal item into an organization gives it a fresh item key, wrapped under the organization's key, and
-  encrypts every value again under it: passkeys, password history, linked and custom fields, URI checksums, attachment
-  keys and file names, and the version history file. Anything that can't be carried over faithfully (an attachment
-  without a key of its own, a value that doesn't open) stops the move with a message instead of losing data.
+  encrypts every value again under it: password history, custom fields, URI checksums and the version history file
+  (whose key is re-wrapped). Anything that can't be carried over faithfully (a value that doesn't open) stops the move
+  with a message instead of losing data.
+- A move hands the organization only what the item shows. The Bitwarden format doesn't tie an encrypted value to its
+  place, so a malicious server could put another value encrypted under the same key (another item's key, the
+  account's private key) where this client doesn't show it, and read it back after the move. So every value a move
+  re-encrypts is either shown in the item view or checked to be of its kind (a verification code key that parses, a
+  yes/no field that is yes or no, a linked field without a value), and the client refuses to move, with "move it with
+  another Bitwarden app", an item holding a passkey (this client doesn't show passkeys), data of another item type, or
+  an attachment other than its own version history (checked by downloading it and reading it as this item's
+  history). What it can't rule out is a value of the same kind swapped in from another item (another item's password
+  in this item's password field): check an item before moving it.
 - Editing an item without a key gives it one, as current Bitwarden clients do: the edit is built as usual, then the
-  whole item is encrypted again under a new key, its attachments are re-wrapped in the same request, and the new
-  version history file is uploaded under the new key before the edit is sent. An item that can't be carried over
-  faithfully is edited without a key, as before.
+  whole item is encrypted again under a new key, its version history files are re-wrapped in the same request, and the
+  new version history file is uploaded under the new key before the edit is sent. An item that can't be carried over
+  faithfully, or that a move would refuse for the reasons above, is edited without a key, as before: this client never
+  gives a planted value the look of the item's own.
 - A change of key never vouches for a website. A website keeps its checksum only if the checksum verified under the
   old key; one without a checksum stays without one (shown here, but no icon is fetched for it), and one whose checksum
   is wrong is dropped, as it is from the view. Otherwise a value the server moved into the website would come out of

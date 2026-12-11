@@ -380,6 +380,48 @@ describe("an edit that gives an item its own key", () => {
     ])
   })
 
+  it.each([
+    [
+      "an attachment holding another item's key",
+      async () => {
+        server.cipher.attachments = [
+          {
+            id: "planted",
+            fileName: await encryptString(HISTORY_FILE_NAME, userKey),
+            key: await encryptString("another item's key", userKey),
+            size: "10",
+          },
+        ]
+      },
+    ],
+    [
+      "a passkey",
+      async () => {
+        server.cipher.login = {
+          ...server.cipher.login!,
+          fido2Credentials: [{ keyValue: await encryptString("the account's private key", userKey) }],
+        }
+      },
+    ],
+    [
+      "another type's section",
+      async () => {
+        server.cipher.identity = { ssn: await encryptString("another item's password", userKey) }
+      },
+    ],
+  ])("doesn't give a key to an item holding %s, so nothing planted is laundered (A-01)", async (_, plant) => {
+    await plant()
+    const planted = structuredClone(server.cipher)
+    upgrade()
+    const saved = await editPassword("v2")
+    // Edited without the migration: everything the user didn't change keeps its ciphertext under the user key.
+    expect(saved.cipher.key ?? null).toBeNull()
+    expect(server.lastPut?.attachments2).toBeUndefined()
+    expect(server.lastPut?.identity ?? null).toEqual(planted.identity ?? null)
+    expect((server.lastPut?.login as Cipher["login"])?.fido2Credentials).toEqual(planted.login?.fido2Credentials)
+    expect((await decryptCipher(structuredClone(server.cipher), userKey)).login?.password).toBe("v2")
+  })
+
   it("still saves, without a key, an item that can't be re-encrypted faithfully", async () => {
     server.cipher.attachments = [
       { id: "legacy", fileName: await encryptString("scan.pdf", userKey), key: null, size: "10" },

@@ -19,6 +19,8 @@ export interface VaultField {
   name: string
   value: string
   type: number
+  /** A linked field's target (`linkedFieldLabel`), as the server stored it; null for other fields. */
+  linkedId: number | null
 }
 
 export interface VaultItem {
@@ -206,6 +208,7 @@ export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Pro
         name: (await text(field.name)) ?? "",
         value: (await text(field.value)) ?? "",
         type: field.type,
+        linkedId: typeof field.linkedId === "number" ? field.linkedId : null,
       }))
     ),
   ])
@@ -233,7 +236,9 @@ function baseItem(cipher: Cipher): VaultItem {
     organizationId: cipher.organizationId,
     collectionIds: cipher.collectionIds ?? [],
     reprompt: cipher.reprompt === 1,
-    viewPassword: cipher.viewPassword ?? true,
+    // Only an organization withholds passwords: on a personal item the server can't hide a value from its owner, so
+    // everything a move hands over is shown (`share-guard.ts`).
+    viewPassword: cipher.organizationId ? (cipher.viewPassword ?? true) : true,
     canEdit: cipher.edit ?? true,
     canDelete: (cipher.edit ?? true) && cipher.permissions?.delete !== false,
     canRestore: (cipher.edit ?? true) && cipher.permissions?.restore !== false,

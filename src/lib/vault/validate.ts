@@ -81,6 +81,45 @@ export const identityLabels: Record<IdentityField, string> = {
 }
 
 /**
+ * What a linked field stands for, by its `linkedId` (Bitwarden's `LinkedIdType`): the field of the item it fills in
+ * when Bitwarden's apps autofill. Null for an id this client doesn't know.
+ */
+export function linkedFieldLabel(linkedId: number | null): string | null {
+  if (linkedId === null) return null
+  const login: Record<number, string> = { 100: "Username", 101: "Password" }
+  const card: Record<number, string> = {
+    300: "Cardholder name",
+    301: "Expiration month",
+    302: "Expiration year",
+    303: "Security code",
+    304: "Brand",
+    305: "Number",
+  }
+  const identity: Record<number, string> = {
+    400: identityLabels.title,
+    401: identityLabels.middleName,
+    402: identityLabels.address1,
+    403: identityLabels.address2,
+    404: identityLabels.address3,
+    405: identityLabels.city,
+    406: identityLabels.state,
+    407: identityLabels.postalCode,
+    408: identityLabels.country,
+    409: identityLabels.company,
+    410: identityLabels.email,
+    411: identityLabels.phone,
+    412: identityLabels.ssn,
+    413: identityLabels.username,
+    414: identityLabels.passportNumber,
+    415: identityLabels.licenseNumber,
+    416: identityLabels.firstName,
+    417: identityLabels.lastName,
+    418: "Full name",
+  }
+  return login[linkedId] ?? card[linkedId] ?? identity[linkedId] ?? null
+}
+
+/**
  * Checks a draft before it is encrypted. Formats (TOTP, websites, expiry) are checked only for values the user
  * changed, so an item saved by another client with a value this one wouldn't accept can still be edited elsewhere.
  */
