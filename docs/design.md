@@ -615,8 +615,8 @@ Organizations are where PoliNetwork keeps its shared items, so they come first.
   collections read-only, with a pointer to the ⋯ menu.
 - **⋯ menu.** "Move to an organization…" on personal items (once a re-prompt item is unlocked) opens a dialog: what
   moving means (members of the chosen collections will see it and its version history; it can't be moved back), a
-  second paragraph asking to open the item and reveal its passwords and hidden fields first (a compromised server
-  could have put another item's secret there), an organization select when there is more than one, and the
+  second paragraph asking to open the item and reveal every hidden value, and the password history, first (a
+  compromised server could have put another item's secret there), an organization select when there is more than one, and the
   collection picker; the primary action is "Move item", the toast "Item moved to
   {organization}.". "Collections…" on organization items the account may re-file opens the picker with the current
   collections ticked; collections the account can't change stay ticked and disabled ("Can't change").
