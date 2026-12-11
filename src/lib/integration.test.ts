@@ -6,9 +6,9 @@ import * as nodeCrypto from "node:crypto"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test"
 
 import { ApiError } from "@/lib/api/client"
-import { isSsoRequired, serverEnvironment, ssoAvailability } from "@/lib/api/identity"
+import { isSsoRequired, refreshGrant, serverEnvironment, ssoAvailability } from "@/lib/api/identity"
 import { type Cipher, CipherType, FieldType, type SyncResponse } from "@/lib/api/types"
-import { DEFAULT_KDF } from "@/lib/crypto/account-keys"
+import { DEFAULT_KDF, generateAccountKeys } from "@/lib/crypto/account-keys"
 import { decryptBytes, decryptString, encryptBytes, encryptString } from "@/lib/crypto/enc-string"
 import { base64ToBytes, bytesToBase64 } from "@/lib/crypto/encoding"
 import { deriveMasterKey, hashMasterKey } from "@/lib/crypto/kdf"
@@ -30,6 +30,7 @@ import {
 } from "@/lib/vault/mutations"
 import { buildCipherRequest } from "@/lib/vault/payload"
 import { loadItemHistory, restoreVersion } from "@/lib/vault/restore"
+import { checkRevision, fetchRevision } from "@/lib/vault/revision"
 
 import {
   authedFetch,
@@ -39,7 +40,9 @@ import {
   getStatus,
   lock,
   setSsoMasterPassword,
+  WrongPasswordError,
   signOut,
+  signOutEverywhere,
   startSignIn,
   startSsoSignIn,
   unlock,
@@ -601,6 +604,95 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
         await expect(deleteItemPermanently(find(await sync(), cipher.id))).rejects.toThrow(/trash/)
         expect((await raw(cipher.id)).id).toBe(cipher.id)
       })
+    })
+  })
+
+  describe("live revocation", () => {
+    /**
+     * An account of its own, created here: ending its sessions everywhere must not sign out the other tests, which
+     * run at the same time as the same accounts.
+     */
+    async function throwawayAccount(): Promise<string> {
+      const address = `revoke-${nodeCrypto.randomUUID()}@example.org`
+      const keys = await generateAccountKeys(password, address, DEFAULT_KDF)
+      const post = (path: string, body: unknown) =>
+        serverFetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      // Without SMTP, Vaultwarden answers the verification request with the registration token itself.
+      const token = await (
+        await post("/identity/accounts/register/send-verification-email", { email: address, name: "Revoke" })
+      ).text()
+      const finished = await post("/identity/accounts/register/finish", {
+        email: address,
+        emailVerificationToken: token,
+        masterPasswordHash: keys.masterPasswordHash,
+        masterPasswordHint: null,
+        userSymmetricKey: keys.protectedUserKey,
+        userAsymmetricKeys: { publicKey: keys.publicKey, encryptedPrivateKey: keys.protectedPrivateKey },
+        kdf: 1,
+        kdfIterations: 3,
+        kdfMemory: 64,
+        kdfParallelism: 4,
+      })
+      expect(finished.ok).toBe(true)
+      return address
+    }
+
+    it("sees a change on the server, and signs out when the server ends the session", async () => {
+      const address = await throwawayAccount()
+      const attempt = await startSignIn(address, password)
+      await completeSignIn(attempt)
+
+      const known = await fetchRevision()
+      expect(typeof known).toBe("number")
+      expect(await checkRevision(known)).toBe("unchanged")
+
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      await authedFetch("/api/folders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: await encryptString("New folder", getKeys().userKey) }),
+      })
+      expect(await checkRevision(known)).toBe("changed")
+
+      // Another device ends every session ("Deauthorize sessions"): this tab's token and refresh token stop working.
+      await authedFetch("/api/accounts/security-stamp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ masterPasswordHash: attempt.passwordHash }),
+      })
+      expect(await checkRevision(known)).toBe("signed-out")
+      expect(getStatus()).toBe("signed-out")
+      expect(sessionStorage.getItem("session")).toBeNull()
+    })
+
+    it("signs out everywhere with the session's own KDF settings, never asking the server again", async () => {
+      const address = await throwawayAccount()
+      await completeSignIn(await startSignIn(address, password))
+      const { refreshToken } = JSON.parse(sessionStorage.getItem("session") ?? "{}") as { refreshToken: string }
+
+      const paths: string[] = []
+      vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+        paths.push(input)
+        return serverFetch(input, init)
+      })
+      try {
+        // A mistyped password is caught here, before anything is sent.
+        await expect(signOutEverywhere(`${password}!`)).rejects.toBeInstanceOf(WrongPasswordError)
+        expect(paths).toEqual([])
+        expect(getStatus()).toBe("unlocked")
+
+        await signOutEverywhere(password)
+        expect(paths).toEqual(["/api/accounts/security-stamp"])
+        expect(getStatus()).toBe("signed-out")
+      } finally {
+        vi.stubGlobal("fetch", serverFetch)
+      }
+      // Every session of the account is over on the server: its refresh token is refused.
+      await expect(refreshGrant(refreshToken)).rejects.toBeInstanceOf(ApiError)
     })
   })
 })

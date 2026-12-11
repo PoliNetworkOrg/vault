@@ -18,15 +18,33 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   Check the returned `state` against the tab's flow before exchanging a code, keep the state suffix `_pnvault` (a
   reverse proxy matches it, see the README), and keep codes out of the router and the history (`captureSsoCallback`).
   Never enroll in an organization's account recovery: that encrypts the user key to a key the server provides.
+  A build with `VITE_SSO_ONLY=true` (`src/lib/build-config.ts`, the published image's default) has no master password
+  sign-in and no email code with a password hash: decide it at build time, never from a server answer, and keep
+  `startSignIn` and `sendEmailLoginCode` refusing it too.
+- **Revocation reaches an open tab.** The vault page checks `/api/accounts/revision-date` every 90 seconds while
+  visible (`src/lib/vault/revision.ts`): a newer revision syncs, a session the server refuses signs out, and a sync
+  drops the cached history of items it no longer has (`pruneDetachedQueries`). New per-item queries holding decrypted
+  data use the `item-history` or `item-activity` key shape, or are added to the pruning.
+- **A master password hash for the server uses the session's KDF.** Signing out everywhere (`signOutEverywhere`,
+  `src/lib/session.ts`) sends `hashMasterKey(…, 1)` derived with the KDF settings the session unlocked with, after
+  checking the password locally; never after a fresh `prelogin`, whose settings the server could cheapen. Any future
+  call that sends the hash (password or KDF change) does the same.
 - **Route loaders return no decrypted data.** The router keeps loader data in its match cache after a page is left,
   out of reach of the query cache's clearing. Loaders only warm the query cache (`src/routes/vault.tsx`).
 - **Decrypted values never shape a request.** EncStrings are not bound to their field, so a malicious server can swap
   an item's encrypted password into its website. Anything sent to the server that derives from decrypted data must
-  go through a guard like `iconHost` (`src/lib/vault/filter.ts`). Error messages carry no secret material.
+  go through a guard like `iconHost` (`src/lib/vault/filter.ts`). Error messages carry no secret material. A
+  website reaches the icon service only when its `uriChecksum` is present and verifies under the key that decrypts the
+  item (`src/lib/vault/uri-checksum.ts`): the server can't forge one for a value it moved there. A website whose
+  checksum is invalid is dropped from the view and the draft; one without a checksum is shown but never sent. Every
+  website this client writes gets a fresh checksum, and an unchanged website keeps its stored entry: never compute a
+  checksum for a value the user didn't type, which would vouch for a moved one.
 - **Verify before decrypting.** Type 2 EncStrings are MAC-checked before decryption; unauthenticated type 0 values are
-  accepted only with a legacy key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
-  (KDF settings come from the server before sign-in), and keep cipher and organization keys at 64 bytes; only the
-  user key may be a legacy 32-byte key.
+  refused under any key with a MAC key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
+  (KDF settings come from the server before sign-in). Every key is 64 bytes, the user key included: a type 0 protected
+  user key or a 32-byte user key is refused at sign-in and unlock (`openUserKey`, `src/lib/crypto/account-keys.ts`),
+  so a server can't downgrade an account to unauthenticated encryption. Such an account is migrated in a stock
+  Bitwarden client.
 - **Writes keep what they don't model.** An edit is built from the encrypted item as the server sent it
   (`VaultItem.encrypted`), re-encrypting only the values that changed under the key that decrypts the item
   (`src/lib/vault/payload.ts`). Never rebuild an item from the view model: passkeys, password history, URI match
@@ -94,7 +112,13 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   `spellCheck={false}`, so typed values reach neither the browser's autofill history nor a spell-checking service.
 - **Same origin only.** The client calls relative paths and is served by Vaultwarden in production. It must stay
   within Vaultwarden's Content Security Policy: no inline scripts or styles injected as scripts, no `eval`, no
-  third-party hosts for scripts, fonts, images or API calls.
+  third-party hosts for scripts, fonts, images or API calls. No workers (`worker-src 'none'` in the image), and no
+  HTML or script from strings: the image reports Trusted Types violations, and none should appear.
+- **The server's answers never act as the client's origin.** In the image, every proxied path
+  (`docker/nginx/default.conf.template`) refuses service worker script fetches, drops the server's CSP,
+  `Service-Worker-Allowed`, `Clear-Site-Data`, HSTS and reporting headers, and sends a `sandbox` CSP with `nosniff`. A
+  new proxied path goes in the same `location`, under the same rules; never add one without them. The README says
+  which deployment mode this protects.
 - **No production hostnames.** Never write a real Vaultwarden instance's address in code, docs, tests, commits or
   pull requests. Use `vault.example.org` or the local server from `compose.yaml`.
 
@@ -102,6 +126,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 
 - Tooling is Vite+ (`vp`): `pnpm check`, `pnpm typecheck` and `pnpm test` must pass. Import test helpers from
   `vite-plus/test`.
+- Pin what the build pulls in: base images by digest (`FROM image:tag@sha256:…`), actions by commit SHA with the
+  version in a comment, dependencies through the lockfile. Keep `minimumReleaseAge` in `pnpm-workspace.yaml`; a package
+  that must skip it goes in `minimumReleaseAgeExclude` with the reason. The published image keeps its immutable
+  `sha-<commit>` tag and its build provenance attestation (`.github/workflows/docker.yml`).
 - Every `catch` that handles an error logs it with `console.error(error)` unless the error is an expected user
   mistake (a wrong password).
 - Crypto changes need tests against an independent implementation (Node's `crypto`) and, for protocol changes,

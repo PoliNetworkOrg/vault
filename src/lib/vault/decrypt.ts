@@ -13,6 +13,7 @@ import {
   orgKeyPin,
 } from "./org-trust"
 import { type TrustStore, type WriteConfirmation, trustStore } from "./org-trust-store"
+import { decryptUri } from "./uri-checksum"
 
 export interface VaultField {
   name: string
@@ -42,7 +43,18 @@ export interface VaultItem {
   deletedDate: string | null
   /** The item could not be decrypted; only its id and dates are meaningful. */
   broken: boolean
-  login: { username: string | null; password: string | null; totp: string | null; uris: string[] } | null
+  login: {
+    username: string | null
+    password: string | null
+    totp: string | null
+    /** The websites, without those whose checksum is invalid (`uri-checksum.ts`). */
+    uris: string[]
+    /**
+     * Index-aligned with `uris`: the website's checksum is present and verified under the item's key. Only such a
+     * website may be sent to the server (the icon request, `iconHost`).
+     */
+    uriVerified: boolean[]
+  } | null
   card: {
     cardholderName: string | null
     brand: string | null
@@ -108,6 +120,8 @@ export interface Vault {
   policies: VaultPolicy[]
   /** Organizations this device knew that the latest sync no longer has, until the user acknowledges it. */
   departedOrganizations: DepartedOrganization[]
+  /** The server's revision date when the vault was synced, in milliseconds (`revision.ts`); set by `vaultQuery`. */
+  revision?: number | null
 }
 
 export const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })
@@ -142,13 +156,20 @@ export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Pro
           text(cipher.login.username),
           text(cipher.login.password),
           text(cipher.login.totp),
-          Promise.all((cipher.login.uris ?? []).map((entry) => text(entry.uri))),
-        ]).then(([username, password, totp, uris]) => ({
-          username,
-          password,
-          totp,
-          uris: uris.filter((uri): uri is string => Boolean(uri)),
-        }))
+          Promise.all((cipher.login.uris ?? []).map((entry) => decryptUri(entry, key))),
+        ]).then(([username, password, totp, decrypted]) => {
+          const kept = decrypted.filter(
+            (entry): entry is { uri: string; integrity: "verified" | "unchecked" } =>
+              Boolean(entry.uri) && entry.integrity !== "invalid"
+          )
+          return {
+            username,
+            password,
+            totp,
+            uris: kept.map((entry) => entry.uri),
+            uriVerified: kept.map((entry) => entry.integrity === "verified"),
+          }
+        })
       : null,
     cipher.card
       ? Promise.all([

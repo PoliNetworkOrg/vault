@@ -11,6 +11,7 @@ import {
   rewrapAttachments,
 } from "./item-key"
 import { type CipherRequest, responseOnly } from "./payload"
+import { shareObstacle } from "./share-guard"
 
 export { ShareRefusedError }
 
@@ -67,6 +68,9 @@ export async function buildShareRequest({
   if (cipher.organizationId) throw new ShareRefusedError("This item already belongs to an organization.")
   if (cipher.deletedDate) throw new ShareRefusedError("Restore the item from the trash before moving it.")
   if (collectionIds.length === 0) throw new ShareRefusedError("Choose at least one collection.")
+  // Only what the user can see in the item is moved: nothing planted outside the modelled fields (`share-guard.ts`).
+  const obstacle = await shareObstacle(cipher, userKey)
+  if (obstacle) throw new ShareRefusedError(obstacle)
 
   const base: Record<string, unknown> = Object.fromEntries(
     Object.entries(cipher).filter(([field]) => !responseOnly.has(field))

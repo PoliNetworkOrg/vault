@@ -3,3 +3,5 @@ catalog:
   vite-plus: 1.9.0
 overrides:
   vite@*: "catalog:"
+# Packages published less than a week ago aren't installed: most malicious releases are caught and pulled by then.
+minimumReleaseAge: 10080

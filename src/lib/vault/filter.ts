@@ -150,12 +150,14 @@ function otherValues(item: VaultItem): string[] {
 
 /**
  * The host to ask Vaultwarden's icon service for, or null. The request discloses the host to the server, and
- * EncStrings are not bound to the field they belong to: a malicious server could copy an item's encrypted password
- * into its website and read it back from the icon request. So only an unambiguous domain qualifies, and never one
- * that matches another value of the same item.
+ * EncStrings are not bound to the field they belong to: a malicious server could copy or move an item's encrypted
+ * password into its website and read it back from the icon request. So only a website whose checksum verified under
+ * the item's key qualifies (`uri-checksum.ts`: the server can't forge one for a moved value), and of those only an
+ * unambiguous domain that matches no other value of the same item.
  */
 export function iconHost(item: VaultItem): string | null {
-  const uri = item.login?.uris[0]?.trim()
+  if (!item.login?.uriVerified[0]) return null
+  const uri = item.login.uris[0]?.trim()
   if (!uri || /\s/.test(uri)) return null
   if (uri.includes("://") && !/^https?:\/\//i.test(uri)) return null
   const host = hostOf(uri)

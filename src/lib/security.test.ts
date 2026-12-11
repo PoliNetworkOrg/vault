@@ -47,7 +47,7 @@ function login(uri: string, extra: Partial<VaultItem> = {}): VaultItem {
     revisionDate: "2026-12-01T10:00:00Z",
     deletedDate: null,
     broken: false,
-    login: { username: "someone", password: "hunter2", totp: "JBSWY3DPEHPK3PXP", uris: [uri] },
+    login: { username: "someone", password: "hunter2", totp: "JBSWY3DPEHPK3PXP", uris: [uri], uriVerified: [true] },
     card: null,
     identity: null,
     sshKey: null,
@@ -124,6 +124,8 @@ describe("drafts stay out of the URL", () => {
 describe("KDF settings from the server (M3)", () => {
   it.each([
     { type: KdfType.Pbkdf2, iterations: 5000 },
+    { type: KdfType.Pbkdf2, iterations: 100_000 },
+    { type: KdfType.Pbkdf2, iterations: 599_999 },
     { type: KdfType.Pbkdf2, iterations: 1e15 },
     { type: KdfType.Pbkdf2, iterations: 600000.5 },
     { type: KdfType.Argon2id, iterations: 3, memory: 1048576, parallelism: 4 },

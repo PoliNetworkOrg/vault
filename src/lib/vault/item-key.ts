@@ -27,7 +27,7 @@ import {
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { UserFacingError } from "@/lib/user-error"
 
-import { sha256Base64 } from "./payload"
+import { sha256Base64 } from "./uri-checksum"
 
 export const ITEM_KEY_MIN_SERVER_VERSION = "2024.2.0"
 

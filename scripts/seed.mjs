@@ -90,6 +90,12 @@ const authed = (body) => ({
   headers: { ...json(body).headers, Authorization: `Bearer ${token.access_token}` },
 })
 const e = (text) => encrypt(text, userKey)
+// A website with its checksum, as Bitwarden clients write it: the client shows icons only for verified websites.
+const website = (uri) => ({
+  uri: e(uri),
+  match: null,
+  uriChecksum: e(crypto.createHash("sha256").update(uri).digest("base64")),
+})
 
 const folder = JSON.parse(await call("/api/folders", authed({ name: e("Università") })))
 
@@ -103,7 +109,7 @@ const items = [
       username: e("10712345@polimi.it"),
       password: e("S3cure-but-fake!"),
       totp: e("otpauth://totp/PoliMi?secret=JBSWY3DPEHPK3PXP&issuer=PoliMi"),
-      uris: [{ uri: e("https://www.polimi.it"), match: null }],
+      uris: [website("https://www.polimi.it")],
     },
     fields: [
       { name: e("Recovery PIN"), value: e("4821"), type: 1 },
@@ -117,7 +123,7 @@ const items = [
       username: e("polinetwork-bot"),
       password: e("gh-fake-password"),
       totp: null,
-      uris: [{ uri: e("https://github.com/login"), match: null }],
+      uris: [website("https://github.com/login")],
     },
   },
   {

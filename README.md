@@ -20,8 +20,9 @@ same model:
 
 ## What it does today
 
-- Sign in with the master password (PBKDF2 or Argon2id accounts), with two-step login through an authenticator app,
-  email or YubiKey OTP.
+- Sign in with the master password (PBKDF2 from 600,000 iterations, or Argon2id), with two-step login through an
+  authenticator app, email or YubiKey OTP. A build with `VITE_SSO_ONLY=true` leaves this out entirely (see
+  [Single sign-on only builds](#single-sign-on-only-builds)).
 - Single sign-on through the server's OpenID Connect provider (Vaultwarden's `SSO_ENABLED`, including `SSO_ONLY`),
   then unlock with the master password, which single sign-on doesn't replace. Accounts created by single sign-on
   choose their master password on first sign-in; organization invitations are accepted along the way.
@@ -30,12 +31,15 @@ same model:
   organization the vault opens on it, and each device remembers the last place. Search covers the current place and
   widens to everything in one click. Rows and items show where an item lives and what the account may do with it.
 - Item details as labelled rows: click a value to copy it (a toast says when the clipboard clears), reveal hidden
-  values on request, show a password in large type, live TOTP codes and website icons.
+  values on request, show a password in large type, live TOTP codes and website icons. Icons are fetched only for
+  websites whose checksum verifies, so a server can't learn a value by moving it into the website; a website whose
+  checksum doesn't match is hidden, as in Bitwarden's apps.
 - Keyboard first: ↑/↓ and Enter in the list, `/` to search, Esc to go back, ⌘K / Ctrl+K for a command palette over
   items, filters and actions, and `?` for the list of shortcuts.
 - Copied values are cleared from the clipboard after a delay (1 minute by default, adjustable per browser in
   Settings) and when the vault locks.
-- A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts.
+- A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts, and "Sign out
+  everywhere", which ends every session of the account on every device after asking for the master password again.
 - Items from organizations, including items with their own cipher key. Items this client creates, moves into an
   organization or edits get a key of their own, as the current Bitwarden clients do: see
   [Item keys](#item-keys).
@@ -47,7 +51,9 @@ same model:
   as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
   against a server swapping the organization's key: see [AGENTS.md](AGENTS.md).
 - Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server and come back to the item
-  that was open, sign out. Items marked for master password re-prompt ask for the password again.
+  that was open, sign out. While the vault is open and the tab visible, the client asks the server every 90 seconds
+  whether anything changed: a change syncs the vault (removal from an organization takes its items off the screen),
+  and a session the server ended (signed out everywhere, device removed) signs out. Items marked for master password re-prompt ask for the password again.
 - Create logins, secure notes, cards and identities in the personal vault or an organization, optionally in a folder, and edit items of
   every type (SSH keys except their key material): name, notes, favorite, folder, master password re-prompt, custom
   fields, websites (add, remove, reorder), TOTP keys, card and identity fields. Organization items can be edited where
@@ -66,6 +72,21 @@ same model:
 Items are encrypted in the browser before they are sent. An edit re-encrypts only what changed and keeps everything the
 client doesn't show (passkeys, password history, URI match settings, attachments…), and a stale edit is refused rather
 than overwriting a newer change.
+
+### Account settings that need another Bitwarden client
+
+This client doesn't change account security settings yet. These need the stock web vault, or a Bitwarden desktop,
+browser or mobile app, signed in to the same server:
+
+- changing the master password;
+- the encryption key settings (KDF), including raising PBKDF2 to 600,000 iterations, below which this client refuses
+  to sign in;
+- two-step login (setting up or removing an authenticator app, email, YubiKey or recovery code);
+- the list of devices, and removing one;
+- migrating an account whose keys are in a pre-2019 format, which this client refuses.
+
+"Sign out everywhere" is here. So keep the stock web vault, or another client, reachable for your users: in
+particular, serving this client through `WEB_VAULT_FOLDER` replaces the stock web vault on that server.
 
 ## Recovery
 
@@ -240,6 +261,21 @@ docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 ghcr.io/po
 Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`;
 see [Single sign-on](#single-sign-on).
 
+**Deploy a fixed build, and check where it came from.** `latest` moves with every push. Each build is also tagged
+`sha-<commit>` (the first seven characters of the commit it was built from), a tag that is never reused, and the
+workflow's summary lists the manifest's digest. Deploy by that tag or, better, by digest
+(`ghcr.io/polinetworkorg/vault@sha256:…`), and update deliberately. Every published image carries a signed build
+provenance attestation tying the digest to this repository's workflow and commit; check it before deploying:
+
+```sh
+gh attestation verify oci://ghcr.io/polinetworkorg/vault@sha256:<digest> -R PoliNetworkOrg/vault
+```
+
+The build itself is pinned too: the base images by digest, the workflows' actions by commit, and the dependencies by
+the lockfile. pnpm installs no package version published less than a week ago (`minimumReleaseAge` in
+`pnpm-workspace.yaml`), which keeps out most malicious releases, since they are usually found and pulled within days.
+Dependabot proposes the updates weekly, one grouped pull request per ecosystem, with the same one-week delay.
+
 **Served by Vaultwarden.** Build, then let Vaultwarden serve the output instead of its bundled web vault:
 
 ```sh
@@ -252,8 +288,55 @@ WEB_VAULT_FOLDER=/path/to/dist
 With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the mount point. The build is also in the
 image at `/usr/share/nginx/html`. The admin panel (`/admin`) and the API are unaffected.
 
+### Single sign-on only builds
+
+`VITE_SSO_ONLY=true` at build time (`VITE_SSO_ONLY=true pnpm build`, or `--build-arg VITE_SSO_ONLY=true` for the
+image) removes the master password sign-in form and the email code that goes with it from the app. Signing in with
+the master password sends the server a hash derived with key settings the server itself announces beforehand, so a
+malicious server could ask for cheap settings and brute-force the hash. With single sign-on the master password only
+unlocks the vault, in the browser, and nothing derived from it reaches the server. Because the switch is in the build,
+no answer from the server can bring the form back.
+
+**The published image is single sign-on only** (`VITE_SSO_ONLY` defaults to `true` in the `Dockerfile`): it is built for
+PoliNetwork's server, where `SSO_ONLY=true`. For a server that signs in with the master password, build the image with
+`--build-arg VITE_SSO_ONLY=false` (`compose.yaml`'s `web` profile does, for the development server). `pnpm build`
+defaults to `false`.
+
 Either way the build respects Vaultwarden's Content Security Policy: no inline scripts, no `eval`, fonts bundled. The
 image sends a stricter subset of that policy, so a build that works there works under Vaultwarden too.
+
+### Against a malicious server: which mode protects what
+
+The client is built to keep the vault safe from a malicious or compromised Vaultwarden (see [AGENTS.md](AGENTS.md)).
+That holds only when the server can't change the client's code, so the two modes differ:
+
+- **Docker image, on its own host: the protected mode.** The image serves the client's files itself. The server's
+  answers on the proxied paths share the client's origin, so the image strips what would let them act as that origin:
+  service worker script fetches are refused (`Service-Worker: script` → 403); the server's `Content-Security-Policy`,
+  `Service-Worker-Allowed`, `X-Content-Type-Options`, `X-Frame-Options`, `Clear-Site-Data`, `Strict-Transport-Security`
+  and reporting headers (`NEL`, `Report-To`, `Reporting-Endpoints`) are removed; and every proxied answer gets
+  `Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`
+  and `X-Frame-Options: DENY`, so any HTML the server returns runs with no script, in an opaque origin. The client's
+  own policy adds `worker-src 'none'`. Run it on a host the Vaultwarden administrators don't control, ideally
+  managed by other people.
+- **Served by Vaultwarden (`WEB_VAULT_FOLDER`): no protection against a malicious server.** The server delivers the
+  JavaScript itself and can replace it, so every defence in the client is moot there. Use it only when the server is
+  trusted as much as the client.
+
+Rules for whoever runs the ingress (Traefik, Cloudflare, another nginx) in front of the client's host:
+
+- **Set HSTS there.** Neither the image nor Vaultwarden sends `Strict-Transport-Security`; the image is plain HTTP
+  behind a TLS-terminating ingress. Send `Strict-Transport-Security: max-age=31536000; includeSubDomains` on the
+  client's host (Cloudflare: SSL/TLS → Edge Certificates → HSTS), and preload it once stable.
+- **Proxy the API only through the image.** If the ingress routes `/api`, `/identity`, `/icons`, `/notifications` or
+  `/attachments` on the client's host to Vaultwarden directly, it must apply the same header rules as
+  `docker/nginx/default.conf.template`, or the protection is gone. Don't add a second, laxer route to Vaultwarden on
+  that host.
+
+**Unlock only on the client's host.** Single sign-on goes through the server's own address and back (see below), so
+a malicious server could end a genuine sign-in on a look-alike page of its own that asks for the master password. The
+master password belongs only on the client's known host (`https://vault.example.org`): check the address bar before
+unlocking. A password manager that fills it only on that origin does the checking for you.
 
 ### Single sign-on
 

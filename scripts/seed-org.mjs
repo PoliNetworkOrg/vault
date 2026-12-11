@@ -218,7 +218,13 @@ const e = (text) => encrypt(text, orgKey)
 const login = (name, username, secret, uri) => ({
   type: 1,
   name: e(name),
-  login: { username: e(username), password: e(secret), totp: null, uris: [{ uri: e(uri), match: null }] },
+  login: {
+    username: e(username),
+    password: e(secret),
+    totp: null,
+    // With its checksum, as Bitwarden clients write it: the client shows icons only for verified websites.
+    uris: [{ uri: e(uri), match: null, uriChecksum: e(crypto.createHash("sha256").update(uri).digest("base64")) }],
+  },
 })
 const note = (name, text) => ({ type: 2, name: e(name), notes: e(text), secureNote: { type: 0 } })
 

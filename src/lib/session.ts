@@ -11,12 +11,13 @@ import {
   serverEnvironment,
 } from "@/lib/api/identity"
 import type { MasterPasswordPolicy, TokenErrorResponse, TokenResponse } from "@/lib/api/types"
+import { SSO_ONLY } from "@/lib/build-config"
 import { clearClipboardNow } from "@/lib/clipboard"
-import { DEFAULT_KDF, generateAccountKeys } from "@/lib/crypto/account-keys"
-import { DecryptionError, EncType, PrivateKey, decryptBytes, parseEncString } from "@/lib/crypto/enc-string"
+import { DEFAULT_KDF, assertModernProtectedUserKey, generateAccountKeys, openUserKey } from "@/lib/crypto/account-keys"
+import { DecryptionError, PrivateKey, decryptBytes } from "@/lib/crypto/enc-string"
 import { type Bytes, base64ToBytes, bytesToUtf8 } from "@/lib/crypto/encoding"
-import { type KdfConfig, KdfType, deriveMasterKey, hashMasterKey, stretchMasterKey } from "@/lib/crypto/kdf"
-import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
+import { type KdfConfig, KdfType, deriveMasterKey, hashMasterKey } from "@/lib/crypto/kdf"
+import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import {
   type SsoCallback,
   authorizeUrl,
@@ -107,14 +108,9 @@ export function getKeys(): UnlockedKeys {
 }
 
 async function openKeys(session: StoredSession, masterKey: Bytes, password: string): Promise<UnlockedKeys> {
-  // Accounts from before key stretching encrypted the user key with the bare master key (type 0).
-  const protectingKey =
-    parseEncString(session.protectedUserKey).type === EncType.AesCbc256
-      ? await importSymmetricKey(masterKey)
-      : await stretchMasterKey(masterKey)
-
-  const userKeyBytes = await decryptBytes(session.protectedUserKey, protectingKey)
-  const userKey = await importSymmetricKey(userKeyBytes)
+  // Only a type 2 protected user key holding a 64-byte key: legacy formats are refused (`LegacyAccountError`).
+  const userKeyBytes = await openUserKey(session.protectedUserKey, masterKey)
+  const userKey = await importAuthenticatedKey(userKeyBytes)
   const privateKey = session.protectedPrivateKey
     ? new PrivateKey(await decryptBytes(session.protectedPrivateKey, userKey))
     : null
@@ -171,6 +167,26 @@ export async function verifyPassword(password: string): Promise<boolean> {
   return (await hashMasterKey(masterKey, password, 2)) === keys.localPasswordHash
 }
 
+/**
+ * Ends every session of the account on the server ("Deauthorize sessions": a new security stamp, every device
+ * removed), then this one. The server checks the master password hash, derived with the KDF settings this session
+ * unlocked with, never with settings asked of the server again: those opened the account's keys, so they are the
+ * account's own, while a fresh `prelogin` could name cheaper ones (paper BW07). The password is checked locally first,
+ * so a mistyped one never reaches the server.
+ */
+export async function signOutEverywhere(password: string): Promise<void> {
+  const session = stored
+  if (!session || !keys) throw new Error("The vault is locked")
+  const masterKey = await deriveMasterKey(password, session.email, session.kdf)
+  if ((await hashMasterKey(masterKey, password, 2)) !== keys.localPasswordHash) throw new WrongPasswordError()
+  await authedFetch("/api/accounts/security-stamp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ masterPasswordHash: await hashMasterKey(masterKey, password, 1) }),
+  })
+  if (stored === session) signOut()
+}
+
 /** The password step of signing in, kept between the password and the second factor. */
 export interface SignInAttempt {
   email: string
@@ -181,6 +197,8 @@ export interface SignInAttempt {
 }
 
 export async function startSignIn(email: string, password: string): Promise<SignInAttempt> {
+  // Not reachable from the UI of such a build; refused here too, before the server is asked for KDF settings.
+  if (SSO_ONLY) throw new Error("Master password sign-in isn't part of this build")
   const normalized = email.trim()
   const kdf = await prelogin(normalized)
   const masterKey = await deriveMasterKey(password, normalized, kdf)
@@ -330,6 +348,8 @@ export async function completeSsoSignIn(attempt: SsoAttempt, twoFactor?: TwoFact
     return { status: "needs-password", account: { ...tokens, policy: token.masterPasswordPolicy ?? null } }
   }
   if (!token.key) throw new Error("The server did not send the account's key")
+  // Refused now rather than at the lock screen: a legacy key would never unlock here.
+  assertModernProtectedUserKey(token.key)
 
   const session: StoredSession = {
     ...tokens,

@@ -8,10 +8,10 @@ import {
   identityFields,
 } from "@/lib/api/types"
 import { encryptString } from "@/lib/crypto/enc-string"
-import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
 import type { SymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { type ItemDraft, emptyDraft } from "./draft"
+import { sha256Base64 } from "./uri-checksum"
 
 /** Bitwarden clients keep this many previous passwords per item. */
 export const PASSWORD_HISTORY_LIMIT = 5
@@ -171,7 +171,9 @@ export async function buildCipherRequest({
       const source = entry.source === null ? undefined : stored?.uris?.[entry.source]
       const previous = before.uris.find((candidate) => candidate.source !== null && candidate.source === entry.source)
       if (source && previous && entry.value === previous.value) {
-        // Unchanged: the entry as it was, checksum and match setting included.
+        // Unchanged: the entry as it was, checksum and match setting included. A missing checksum stays missing:
+        // computing one now would vouch for a value the server may have moved here from another field
+        // (`uri-checksum.ts`). Entries whose checksum is invalid never reach the draft.
         uris.push(source)
         continue
       }
@@ -180,8 +182,8 @@ export async function buildCipherRequest({
       uris.push({
         ...(source ?? { match: null }),
         uri: await encryptString(uri, key),
-        // Bitwarden clients check this against the decrypted URI for items with their own key, and drop the URI if
-        // it doesn't match. It must follow every change of the URI.
+        // Checked against the decrypted URI on every decrypt (`uri-checksum.ts`): a URI whose checksum doesn't match
+        // is dropped, and only a matching one is sent to the icon service. It must follow every change of the URI.
         uriChecksum: await encryptString(await sha256Base64(uri), key),
       })
     }
@@ -244,9 +246,4 @@ export async function buildCipherRequest({
       })
     }
   }
-}
-
-/** Base64 of the SHA-256 of a URI, the plaintext of Bitwarden's `uriChecksum`. */
-export async function sha256Base64(text: string): Promise<string> {
-  return bytesToBase64(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8ToBytes(text))))
 }

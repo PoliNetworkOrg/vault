@@ -493,7 +493,11 @@ template: one column, 640px max, `SectionSettings` cards, 20px padding, the dest
 │ │ Removes your session from this browser. You'll need your │ │
 │ │ master password and two-step login to sign back in.      │ │
 │ │                                          [Sign out]      │ │ danger variant
-│ └──────────────────────────────────────────────────────────┘ │
+│ │ ──────────────────────────────────────────────────────── │ │ border-t
+│ │ Signing out everywhere ends every session of your        │ │ hint 13 muted
+│ │ account: other browsers, the Bitwarden apps and this one.│ │
+│ │                               [Sign out everywhere]      │ │ danger variant → ConfirmDialog with the
+│ └──────────────────────────────────────────────────────────┘ │ master password, which the server checks
 └──────────────────────────────────────────────────────────────┘
 ```
 
