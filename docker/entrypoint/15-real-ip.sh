@@ -17,6 +17,18 @@ for range in $ranges; do
             exit 1
             ;;
     esac
+    # A /0 trusts every address (0.0.0.0/0, ::/0): any client could then choose its own, and its rate limit.
+    case "$range" in
+        */*)
+            case "${range##*/}" in
+                *[!0]* | "") ;;
+                *)
+                    echo "$0: TRUSTED_PROXY_CIDRS: $range trusts every address; name the ingress's network" >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
+    esac
     config="$config
 set_real_ip_from $range;"
 done

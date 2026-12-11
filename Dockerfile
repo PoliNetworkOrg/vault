@@ -14,6 +14,8 @@ ARG VITE_SSO_ONLY=true
 # Every item written gets a key of its own: a server can't make this client write items without one (see the README).
 ARG VITE_REQUIRE_ITEM_KEYS=true
 RUN VITE_SSO_ONLY=${VITE_SSO_ONLY} VITE_REQUIRE_ITEM_KEYS=${VITE_REQUIRE_ITEM_KEYS} pnpm build
+# What the runner's entrypoint needs to know about the build: single sign-on only requires VAULT_SSO_ORIGIN.
+RUN mkdir -p /build-info && printf '%s\n' "${VITE_SSO_ONLY}" > /build-info/sso-only
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS runner
 # Where the Vaultwarden server answers, without a trailing slash.
@@ -23,8 +25,10 @@ ENV VAULTWARDEN_UPSTREAM=http://vaultwarden:80
 ENV TRUSTED_PROXY_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
 COPY --chmod=755 docker/entrypoint/15-real-ip.sh /docker-entrypoint.d/15-real-ip.sh
 # The only origin single sign-on may start at, Vaultwarden's DOMAIN (e.g. https://vault.example.org). Set at run time,
-# so no deployment's address is in the image; empty: wherever the server says. See the README.
+# so no deployment's address is in the image. A single sign-on only build refuses to start without it, unless
+# VAULT_SSO_ORIGIN_UNRESTRICTED=true (development: wherever the server says). See the README.
 ENV VAULT_SSO_ORIGIN=""
+COPY --from=builder /build-info/sso-only /etc/vault/sso-only
 COPY --chmod=755 docker/entrypoint/16-client-config.sh /docker-entrypoint.d/16-client-config.sh
 COPY docker/nginx/default.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/nginx/security-headers.conf /etc/nginx/snippets/security-headers.conf

@@ -98,6 +98,9 @@ services:
         VITE_SSO_ONLY: "false"
     environment:
       VAULTWARDEN_UPSTREAM: http://vaultwarden:80
+      # Development: single sign-on may start wherever the server says. A single sign-on only build (the published
+      # image) refuses to start without VAULT_SSO_ORIGIN or this; in production set VAULT_SSO_ORIGIN instead.
+      VAULT_SSO_ORIGIN_UNRESTRICTED: "true"
     ports:
       - "127.0.0.1:8180:8080"
     depends_on:

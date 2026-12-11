@@ -60,11 +60,14 @@ createServer((request, response) => {
 }).listen(8000)
 `
 
+/** Starts the image as deployed: its upstream the fake server, single sign-on held to an example origin. */
 async function start(env = {}) {
   const name = `vault-image-test-${run}-${started.length}`
-  const flags = Object.entries({ VAULTWARDEN_UPSTREAM: `http://${upstreamName}:8000`, ...env }).flatMap(
-    ([key, value]) => ["-e", `${key}=${value}`]
-  )
+  const defaults = {
+    VAULTWARDEN_UPSTREAM: `http://${upstreamName}:8000`,
+    VAULT_SSO_ORIGIN: "https://vault.example.org",
+  }
+  const flags = Object.entries({ ...defaults, ...env }).flatMap(([key, value]) => ["-e", `${key}=${value}`])
   docker("run", "-d", "--name", name, "--network", network, "-p", `127.0.0.1:${port}:8080`, ...flags, image)
   started.push(name)
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -283,6 +286,11 @@ try {
   await check("a TRUSTED_PROXY_CIDRS that isn't a list of ranges stops the container", async () => {
     await assertRefused({ TRUSTED_PROXY_CIDRS: "10.0.0.0/8;include /etc/passwd" }, /not an address range/)
   })
+  for (const range of ["0.0.0.0/0", "::/0", "10.0.0.0/00"]) {
+    await check(`a TRUSTED_PROXY_CIDRS trusting every address (${range}) stops the container`, async () => {
+      await assertRefused({ TRUSTED_PROXY_CIDRS: `10.0.0.0/8 ${range}` }, /trusts every address/)
+    })
+  }
 
   console.log("The client's run-time settings (A-10)")
   const config = async () => {
@@ -295,8 +303,18 @@ try {
     assert.equal(response.json().headers, undefined)
     return response.json()
   }
-  const unset = await start()
-  await check("without VAULT_SSO_ORIGIN, no restriction", async () => assert.deepEqual(await config(), {}))
+  // What the build says: the published image signs in only with single sign-on.
+  const ssoOnly = docker("run", "--rm", "--entrypoint", "cat", image, "/etc/vault/sso-only") === "true"
+  if (ssoOnly) {
+    await check("single sign-on only: without VAULT_SSO_ORIGIN, the container doesn't start", async () => {
+      await assertRefused({}, /VAULT_SSO_ORIGIN is required/)
+      await assertRefused({ VAULT_SSO_ORIGIN_UNRESTRICTED: "yes" }, /VAULT_SSO_ORIGIN is required/)
+    })
+  }
+  const unset = await start({ VAULT_SSO_ORIGIN: "", VAULT_SSO_ORIGIN_UNRESTRICTED: ssoOnly ? "true" : "" })
+  await check("without VAULT_SSO_ORIGIN, deliberately unrestricted, no restriction", async () =>
+    assert.deepEqual(await config(), {})
+  )
   stop(unset)
   const restricted = await start({ VAULT_SSO_ORIGIN: "https://vault.example.org/" })
   await check("with VAULT_SSO_ORIGIN, the origin single sign-on is held to", async () =>

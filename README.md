@@ -305,12 +305,16 @@ proxied. `/healthz` answers for probes. This lets the client run on its own host
 the same server and data:
 
 ```sh
-docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 ghcr.io/polinetworkorg/vault:latest
+docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 \
+  -e VAULT_SSO_ORIGIN=https://vault.example.org ghcr.io/polinetworkorg/vault@sha256:<digest>
 # or, against the development server: docker compose --profile web up -d --build  →  http://127.0.0.1:8180
 ```
 
+The published image signs in only with single sign-on, and doesn't start without `VAULT_SSO_ORIGIN` (see
+[Hold single sign-on to your server's address](#single-sign-on-1)).
+
 Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`;
-see [Single sign-on](#single-sign-on).
+see [Single sign-on](#single-sign-on-1).
 
 **The client's address.** Vaultwarden counts login attempts per address and logs it; by default it reads
 `X-Real-IP`. The image sets that header to the client's own address, taken from `X-Forwarded-For` only through the
@@ -321,23 +325,34 @@ value trusts no proxy (every client then shares the ingress's address and its ra
 as the chain the proxies reported plus the one that connected. Other headers pass unchanged, Cloudflare's
 `CF-Connecting-IP` included, for a Vaultwarden configured with `IP_HEADER=CF-Connecting-IP`: that header is only as
 trustworthy as the ingress, which must accept traffic from Cloudflare alone or set it itself. A value that isn't a
-list of ranges stops the container at start.
+list of ranges, or a range that trusts every address (`0.0.0.0/0`, `::/0`), stops the container at start.
 
-**Deploy a fixed build, by digest, and check where it came from.** Never deploy `latest` as a tag: it moves with
-every push. Each build is also tagged `sha-<commit>` (the first seven characters of the commit it was built from), a
-tag that is never reused, and the workflow's summary lists the manifest's digest. Deploy by that digest
-(`ghcr.io/polinetworkorg/vault@sha256:…`), and update deliberately. Every published image carries a signed build
-provenance attestation tying the multi-architecture manifest's digest to this repository's workflow and commit
-(the per-architecture images it points to are pushed unattested, so verify and deploy the manifest's digest, not
-theirs). Check it before deploying:
+Leave Vaultwarden's `IP_HEADER` at its default, `X-Real-IP`, or set it to `CF-Connecting-IP` behind Cloudflare. Never
+set it to `X-Forwarded-For` behind this image: the image passes on the chain the client sent with the connecting
+address appended, and Vaultwarden takes the leftmost address, which the client chooses, so every request could pick
+its own rate-limit bucket and log entry.
+
+**Deploy by digest, and check where it came from.** A tag can move, a digest can't: deploy the manifest's digest
+(`ghcr.io/polinetworkorg/vault@sha256:…`). Each build is tagged `latest` and `sha-<commit>` (the first seven
+characters of the commit it was built from, never reused), and the workflow's summary lists the manifest's digest.
+Every published image carries a signed build provenance attestation tying the multi-architecture manifest's digest to
+this repository's workflow and commit (the per-architecture images it points to are pushed unattested, so verify and
+deploy the manifest's digest, not theirs):
 
 ```sh
 gh attestation verify oci://ghcr.io/polinetworkorg/vault@sha256:<digest> --repo PoliNetworkOrg/vault
 ```
 
-PoliNetwork's Flux follows `latest` but resolves it to a digest when it deploys (the ImagePolicy's
-`status.latestRef.digest`, which is what goes into the deployment). Verify that digest with the same command; a digest
-that doesn't verify wasn't built by this repository's workflow.
+A digest that doesn't verify wasn't built by this repository's workflow.
+
+PoliNetwork deploys continuously: its Flux follows `latest`, resolves it to a digest (the ImagePolicy's
+`status.latestRef.digest`) and puts that digest into the deployment, so every build of `main` goes live without
+another review. The attestation can be checked against the deployed digest with the command above, after the rollout,
+not before it. The risk this leaves is accepted: whoever can change `main` or the workflow (a compromised account, a
+malicious merge) ships code to every user's browser on the next build. It is held down by branch protection on `main`
+and review of every change, the workflows included. The stricter alternative is to deploy only a digest committed to
+the deployment's Git repository in a reviewed change, after `gh attestation verify` passes for it; nothing then goes
+live that no one approved for deployment.
 
 The build itself is pinned too: the base images by digest, the workflows' actions by commit, pnpm itself by hash
 (`packageManager` in `package.json`, checked by corepack), and the dependencies by the lockfile. pnpm installs no package version published less than a week ago (`minimumReleaseAge` in
@@ -450,9 +465,11 @@ one could start the sign-in on a page of its own. Set `VAULT_SSO_ORIGIN` on the 
 example `-e VAULT_SSO_ORIGIN=https://vault.example.org`): the container writes it to `/client-config.json`, which nginx
 serves itself (never proxied, so the server can't answer for it), and the client then refuses to start single sign-on
 anywhere else. It is set when the container starts, not in the build, so no deployment's address is in this
-repository or the public image. A value that isn't a bare `http(s)://host[:port]` stops the container. Unset, or
-without the file (development, a build served by Vaultwarden itself), the client goes where the server says; a file
-that exists but can't be read stops single sign-on rather than dropping the restriction.
+repository or the public image. A value that isn't a bare `http(s)://host[:port]` stops the container, and so does an
+unset one in an image built single sign-on only (the published one), unless `VAULT_SSO_ORIGIN_UNRESTRICTED=true` says
+on purpose that single sign-on may go where the server says (development; the compose `web` profile sets it). Without
+the file (development, a build served by Vaultwarden itself), the client goes where the server says; a file that
+exists but can't be read stops single sign-on rather than dropping the restriction.
 
 ## Project layout
 
