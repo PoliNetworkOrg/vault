@@ -104,6 +104,32 @@ describe("signing out everywhere", () => {
     expect(calls.map((call) => call.path)).toEqual(["/api/accounts/security-stamp"])
     expect(session.getStatus()).toBe("signed-out")
   }, 30_000)
+
+  it("signs this tab out too when its token was refreshed on the way", async () => {
+    await session.setSsoMasterPassword(
+      {
+        email: "member@example.org",
+        accessToken: accessToken({ sub: SUB, email: "member@example.org" }),
+        refreshToken: "refresh",
+        // Less than a minute left: the request refreshes the token first, which replaces the session.
+        accessTokenExpiresAt: Date.now() + 30_000,
+        policy: null,
+      },
+      PASSWORD
+    )
+    calls.length = 0
+    answer = (path) =>
+      path === "/identity/connect/token"
+        ? { access_token: accessToken({ sub: SUB }), refresh_token: "refreshed", expires_in: 3600 }
+        : {}
+    try {
+      await session.signOutEverywhere(PASSWORD)
+    } finally {
+      answer = () => ({})
+    }
+    expect(calls.map((call) => call.path)).toEqual(["/identity/connect/token", "/api/accounts/security-stamp"])
+    expect(session.getStatus()).toBe("signed-out")
+  }, 30_000)
 })
 
 describe("single sign-on's starting address (A-10)", () => {

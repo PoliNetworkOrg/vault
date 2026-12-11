@@ -209,7 +209,9 @@ export async function signOutEverywhere(password: string): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ masterPasswordHash: await hashMasterKey(masterKey, password, 1) }),
   })
-  if (stored === session) signOut()
+  // Every session of the account just ended on the server, this one included. Signed out whatever happened to the
+  // session object meanwhile: a token refresh on the way (an expiring token, or the seconds of the KDF) replaces it.
+  signOut()
 }
 
 /** The password step of signing in, kept between the password and the second factor. */
