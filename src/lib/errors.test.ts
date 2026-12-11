@@ -4,10 +4,31 @@ import { ApiError } from "@/lib/api/client"
 import { WeakKdfError } from "@/lib/crypto/kdf"
 import { errorMessage, informativeServerText, messages } from "@/lib/errors"
 import { WrongPasswordError } from "@/lib/session"
+import { SsoFlowError } from "@/lib/sso"
 
 const api = (status: number, message: string) => new ApiError(status, message, null)
 
 describe("errorMessage", () => {
+  it.each([
+    ["SSO sign-in is required", messages.ssoRequired],
+    ["Signups are disabled. You will need an invitation", messages.ssoNoAccount],
+    ["Missing invitation", messages.ssoNoAccount],
+    ["Email domain not allowed", messages.ssoDomain],
+    ["Existing non SSO user with same email", messages.ssoExistingAccount],
+    ["Email is not verified by the SSO provider", messages.ssoEmailUnverified],
+    ["Invalid code cannot retrieve sso auth", messages.ssoExpired],
+    ["SSO authorization failed: access_denied, User cancelled", messages.ssoRefused],
+    ["Reset password key is required, but not provided.", messages.inviteRecovery],
+  ])("maps Vaultwarden's %j to our copy", (server, shown) => {
+    expect(errorMessage(api(400, server), "sso")).toBe(shown)
+  })
+
+  it("explains a single sign-on answer this tab didn't ask for", () => {
+    expect(errorMessage(new SsoFlowError("mismatch"), "sso")).toBe(messages.ssoOtherTab)
+    expect(errorMessage(new SsoFlowError("missing"), "sso")).toBe(messages.ssoOtherTab)
+    expect(errorMessage(new SsoFlowError("expired"), "sso")).toBe(messages.ssoExpired)
+  })
+
   it("maps Vaultwarden's wrong-credentials error to our copy", () => {
     expect(errorMessage(api(400, "Username or password is incorrect. Try again"), "sign-in")).toBe(
       messages.wrongCredentials

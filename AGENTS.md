@@ -7,7 +7,13 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 - **Nothing secret leaves the browser.** The master password, the master key and every decrypted key or value stay in
   memory. Only the server's own encrypted values (protected user key, private key) and tokens go to sessionStorage
   (`src/lib/session.ts`); decrypted data lives only in the TanStack Query cache, which is cleared on lock and sign-out
-  (`src/main.tsx`). Never persist decrypted data, add a query persister, or log values.
+  (`src/main.tsx`). Never persist decrypted data, add a query persister, or log values. Two short-lived exceptions,
+  neither vault data: a single sign-on's state and PKCE verifier until its answer arrives (`src/lib/sso.ts`), and an
+  organization invitation link until it is accepted (`src/lib/invite.ts`).
+- **Single sign-on authenticates, it doesn't unlock.** The vault is still opened with the master password, locally.
+  Check the returned `state` against the tab's flow before exchanging a code, keep the state suffix `_pnvault` (a
+  reverse proxy matches it, see the README), and keep codes out of the router and the history (`captureSsoCallback`).
+  Never enroll in an organization's account recovery: that encrypts the user key to a key the server provides.
 - **Route loaders return no decrypted data.** The router keeps loader data in its match cache after a page is left,
   out of reach of the query cache's clearing. Loaders only warm the query cache (`src/routes/vault.tsx`).
 - **Decrypted values never shape a request.** EncStrings are not bound to their field, so a malicious server can swap

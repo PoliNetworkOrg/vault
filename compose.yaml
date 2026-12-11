@@ -1,5 +1,11 @@
 # A disposable Vaultwarden for development: `docker compose up -d`, then `pnpm seed`.
 # Its data lives in a volume; `docker compose down -v` deletes it.
+#
+# Single sign-on (profile "sso", see the README):
+#   docker compose --profile sso up -d sso-idp sso-mail sso-vaultwarden sso-proxy
+# starts a Vaultwarden that only accepts single sign-on on http://127.0.0.1:8106, behind a proxy imitating the
+# production ingress, a mock OpenID Connect provider on http://127.0.0.1:8107 that signs in any user name, and an
+# email catcher on http://127.0.0.1:8111.
 services:
   vaultwarden:
     image: vaultwarden/server:1.37.5
@@ -9,6 +15,71 @@ services:
       - "127.0.0.1:8099:80"
     volumes:
       - vaultwarden-data:/data
+
+  # The three SSO services share one network namespace, so the identity provider has the same address
+  # (127.0.0.1:8107) for the browser and for Vaultwarden, and its issuer matches on both sides.
+  sso-idp:
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    profiles: [sso]
+    environment:
+      SERVER_PORT: "8107"
+      JSON_CONFIG: '{"interactiveLogin": true}'
+    ports:
+      - "127.0.0.1:8106:8106"
+      - "127.0.0.1:8107:8107"
+      - "127.0.0.1:8111:8111"
+
+  sso-vaultwarden:
+    image: vaultwarden/server:1.37.5
+    profiles: [sso]
+    network_mode: service:sso-idp
+    depends_on: [sso-idp]
+    environment:
+      ROCKET_PORT: "8186"
+      DOMAIN: http://127.0.0.1:8106
+      SSO_ENABLED: "true"
+      SSO_ONLY: ${SSO_ONLY:-true}
+      SSO_SIGNUPS_ALLOWED: ${SSO_SIGNUPS_ALLOWED:-true}
+      SSO_AUTH_ONLY_NOT_SESSION: ${SSO_AUTH_ONLY_NOT_SESSION:-true}
+      SSO_SCOPES: email profile
+      SSO_AUTHORITY: http://127.0.0.1:8107/default
+      SSO_CLIENT_ID: vault
+      SSO_CLIENT_SECRET: not-a-secret
+      # Email goes to the sso-mail catcher, so invitations carry links as in production.
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "1025"
+      SMTP_SECURITY: "off"
+      SMTP_FROM: vault@example.org
+      # Tests sign in many times a minute.
+      LOGIN_RATELIMIT_MAX_BURST: "100"
+      # The client, built with `pnpm build`, served by Vaultwarden itself as in production.
+      WEB_VAULT_ENABLED: "true"
+      WEB_VAULT_FOLDER: /web-vault
+    volumes:
+      - vaultwarden-sso-data:/data
+      - ./dist:/web-vault:ro
+
+  # Catches the server's email: http://127.0.0.1:8111 shows it.
+  sso-mail:
+    image: axllent/mailpit:v1.27
+    profiles: [sso]
+    network_mode: service:sso-idp
+    depends_on: [sso-idp]
+    environment:
+      MP_SMTP_BIND_ADDR: 127.0.0.1:1025
+      MP_UI_BIND_ADDR: 0.0.0.0:8111
+
+  # The ingress in front of Vaultwarden. With SSO_BOUNCE_ORIGIN set (a client on another host, such as
+  # http://localhost:8112), the end of single sign-on is sent back there; see dev/sso/proxy.conf.template.
+  sso-proxy:
+    image: nginx:1.27-alpine
+    profiles: [sso]
+    network_mode: service:sso-idp
+    depends_on: [sso-vaultwarden]
+    environment:
+      SSO_BOUNCE_ORIGIN: ${SSO_BOUNCE_ORIGIN:-}
+    volumes:
+      - ./dev/sso/proxy.conf.template:/etc/nginx/templates/default.conf.template:ro
 
   # The production image (nginx serving the build and proxying the API): `docker compose --profile web up -d --build`,
   # then open http://127.0.0.1:8180.
@@ -24,3 +95,4 @@ services:
 
 volumes:
   vaultwarden-data:
+  vaultwarden-sso-data:

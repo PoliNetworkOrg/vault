@@ -1,12 +1,27 @@
 import { ApiError } from "@/lib/api/client"
 import { WeakKdfError } from "@/lib/crypto/kdf"
 import { WrongPasswordError } from "@/lib/session"
+import { SsoFlowError } from "@/lib/sso"
 
 /** What the user was doing when the error happened; picks the fallback sentence. */
-export type ErrorContext = "sign-in" | "two-factor" | "unlock" | "sync" | "save" | "action" | "send-code" | "generic"
+export type ErrorContext =
+  | "sign-in"
+  | "sso"
+  | "set-password"
+  | "invite"
+  | "two-factor"
+  | "unlock"
+  | "sync"
+  | "save"
+  | "action"
+  | "send-code"
+  | "generic"
 
 const fallbacks: Record<ErrorContext, string> = {
   "sign-in": "Couldn't sign in. Try again.",
+  sso: "Couldn't sign in with single sign-on. Try again.",
+  "set-password": "Couldn't set your master password. Try again.",
+  invite: "Open the invitation link again, or ask an admin for a new one.",
   "two-factor": "Couldn't check the code. Try again.",
   unlock: "Couldn't unlock the vault. Try again.",
   sync: "Couldn't sync.",
@@ -23,7 +38,47 @@ export const messages = {
   offline: "Couldn't reach the server. Check your connection and try again.",
   wrongPassword: "That's not your master password.",
   weakKdf: "The server asked for key settings this client doesn't accept, so it didn't send your password.",
+  ssoRequired: "This server only accepts single sign-on. Sign in with your organization account.",
+  ssoNoAccount: "There's no account for you on this server. Ask an administrator to invite you, then sign in again.",
+  ssoDomain: "Accounts with your email address can't sign in to this server. Ask an administrator.",
+  ssoExistingAccount:
+    "An account with your email address already exists and can't be linked to this sign-in. Ask an administrator.",
+  ssoEmailUnverified: "Your identity provider hasn't verified your email address. Verify it there, then sign in again.",
+  ssoDisabledUser: "This account has been disabled. Ask an administrator.",
+  ssoExpired: "The sign-in took too long or was already used. Sign in again.",
+  ssoRefused: "Your identity provider refused the sign-in. Sign in again, or ask an administrator.",
+  ssoServerSetup: "The server's single sign-on isn't set up correctly. Ask an administrator.",
+  ssoUnavailable: "This server doesn't offer single sign-on.",
+  ssoOtherTab: "This sign-in wasn't started in this tab, or it was changed on the way. Sign in again.",
+  accountInitialized: "This account already has a master password. Sign in again.",
+  inviteOtherAccount: "The invitation was sent to another email address. Sign in with that account.",
+  inviteAccepted: "You've already accepted this invitation.",
+  inviteRecovery: "This organization requires account recovery enrollment, which this client doesn't support.",
 } as const
+
+/** Vaultwarden's single sign-on and invitation errors (1.37), in our words. */
+const ssoErrors: [RegExp, string][] = [
+  [/sso sign-in is required/i, messages.ssoRequired],
+  [/signups are disabled|missing invitation/i, messages.ssoNoAccount],
+  [/email domain not allowed/i, messages.ssoDomain],
+  [/existing (non )?sso user with same email/i, messages.ssoExistingAccount],
+  [/email is not verified|verify your email with your provider/i, messages.ssoEmailUnverified],
+  [/user has been disabled/i, messages.ssoDisabledUser],
+  [
+    /invalid code cannot retrieve sso auth|missing authorization provider return|binding mismatch/i,
+    messages.ssoExpired,
+  ],
+  [/sso authorization failed/i, messages.ssoRefused],
+  [
+    /email verification status|does not send email verification|neither id token nor userinfo/i,
+    messages.ssoServerSetup,
+  ],
+  [/sso sign-in is not available/i, messages.ssoUnavailable],
+  [/account already initialized/i, messages.accountInitialized],
+  [/issued to a different account/i, messages.inviteOtherAccount],
+  [/already accepted the invitation/i, messages.inviteAccepted],
+  [/reset password key is required/i, messages.inviteRecovery],
+]
 
 const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/
 const IPV6 = /\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}\b/i
@@ -55,15 +110,18 @@ export function errorMessage(error: unknown, context: ErrorContext = "generic"):
   if (error instanceof WrongPasswordError) return messages.wrongPassword
   if (error instanceof WeakKdfError) return messages.weakKdf
   if (isNetworkFailure(error)) return messages.offline
+  if (error instanceof SsoFlowError) return error.reason === "expired" ? messages.ssoExpired : messages.ssoOtherTab
 
   if (error instanceof ApiError) {
     if (error.status === 429) return messages.rateLimited
     const text = error.message
+    const sso = ssoErrors.find(([pattern]) => pattern.test(text))
+    if (sso) return sso[1]
     if (/username or password is incorrect/i.test(text)) return messages.wrongCredentials
     if (/invalid totp code|two.?factor|invalid.*(code|token)/i.test(text)) return messages.wrongCode
     if (error.status >= 500) return `${fallbacks[context]} The server had a problem; try again later.`
     const detail = informativeServerText(text)
-    if (detail && context !== "sign-in" && context !== "two-factor") {
+    if (detail && context !== "sign-in" && context !== "sso" && context !== "two-factor") {
       return `${fallbacks[context].replace(/ Try again\.$/, "")} ${/[.!?]$/.test(detail) ? detail : `${detail}.`}`
     }
   }

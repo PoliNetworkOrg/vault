@@ -22,6 +22,9 @@ same model:
 
 - Sign in with the master password (PBKDF2 or Argon2id accounts), with two-step login through an authenticator app,
   email or YubiKey OTP.
+- Single sign-on through the server's OpenID Connect provider (Vaultwarden's `SSO_ENABLED`, including `SSO_ONLY`),
+  then unlock with the master password, which single sign-on doesn't replace. Accounts created by single sign-on
+  choose their master password on first sign-in; organization invitations are accepted along the way.
 - Browse and search the vault: logins, cards, identities, secure notes and SSH keys, filtered by type, folder,
   favorites, organization collection or trash.
 - Item details as labelled rows: click a value to copy it (a toast says when the clipboard clears), reveal hidden
@@ -74,6 +77,38 @@ test with.
 | `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, edits) |
 | `pnpm test:integration` | Signs in to the local Vaultwarden, decrypts, creates and edits items |
 
+### Single sign-on
+
+`compose.yaml` has a second, SSO-only Vaultwarden under the `sso` profile, with a mock OpenID Connect provider
+([mock-oauth2-server](https://github.com/navikt/mock-oauth2-server)), an email catcher and an nginx imitating the
+production ingress (`dev/sso/proxy.conf.template`):
+
+```sh
+pnpm build             # Vaultwarden serves dist/ (WEB_VAULT_FOLDER), as in production
+docker compose --profile sso up -d sso-idp sso-mail sso-vaultwarden sso-proxy
+```
+
+| Address               | What                                                                 |
+| --------------------- | -------------------------------------------------------------------- |
+| http://127.0.0.1:8106 | Vaultwarden (`DOMAIN`) serving the client, single sign-on only       |
+| http://127.0.0.1:8107 | Identity provider: any user name; put the email in the claims, below |
+| http://127.0.0.1:8111 | Email sent by the server (invitations, new devices)                  |
+
+At the provider's form, enter a user name and claims such as `{"email": "alice@example.org", "email_verified": true}`.
+The first sign-in creates the account and asks for a master password. `SSO_ONLY=false`, `SSO_SIGNUPS_ALLOWED=false` or
+`SSO_AUTH_ONLY_NOT_SESSION=false` in the environment of `docker compose up` change those settings.
+
+To try a client on another host than `DOMAIN`, as a deployment behind a separate host would run it, serve it with
+the dev server pointed at the SSO Vaultwarden and turn on the bounce rule:
+
+```sh
+SSO_BOUNCE_ORIGIN=http://localhost:8112 docker compose --profile sso up -d sso-proxy
+VAULT_PROXY_TARGET=http://127.0.0.1:8106 PORT=8112 pnpm dev   # then open http://localhost:8112
+```
+
+`VAULT_TEST_SSO_SERVER=http://127.0.0.1:8106 pnpm test src/lib/integration.test.ts` runs the single sign-on
+integration tests, filling the provider's form over HTTP.
+
 ## Deployment
 
 There are two ways to run the client in front of a Vaultwarden server.
@@ -89,10 +124,8 @@ docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 ghcr.io/po
 # or, against the development server: docker compose --profile web up -d --build  →  http://127.0.0.1:8180
 ```
 
-Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`.
-Vaultwarden always sends the browser back to `DOMAIN/sso-connector.html`, so the rule sends requests to that path whose
-`state` ends in `_pnvault` (only this client makes those) on to the client's own `/sso-connector.html`, query
-unchanged.
+Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`;
+see [Single sign-on](#single-sign-on).
 
 **Served by Vaultwarden.** Build, then let Vaultwarden serve the output instead of its bundled web vault:
 
@@ -109,15 +142,36 @@ image at `/usr/share/nginx/html`. The admin panel (`/admin`) and the API are una
 Either way the build respects Vaultwarden's Content Security Policy: no inline scripts, no `eval`, fonts bundled. The
 image sends a stricter subset of that policy, so a build that works there works under Vaultwarden too.
 
+### Single sign-on
+
+Nothing to configure in the client: it asks the server whether single sign-on is on (`/identity/sso/prevalidate`)
+and whether it is the only way in, and finds the server's canonical address (`DOMAIN`) in `/api/config`. Sign-in
+starts with a full-page navigation to `{DOMAIN}/identity/connect/authorize` (Vaultwarden binds the flow to a cookie on
+that origin) and Vaultwarden always ends it at `{DOMAIN}/sso-connector.html`, which `public/sso-connector.html` hands
+to the app.
+
+When the client is served from another host than `DOMAIN` (with `/api`, `/identity`, `/icons` and `/notifications`
+proxied to the same Vaultwarden), the ingress of `DOMAIN` must send the end of the flow back to it:
+
+- requests to `{DOMAIN}/sso-connector.html` whose `state` parameter matches `_pnvault$` are redirected to
+  `https://<client host>/sso-connector.html` with the same query. This client's states are 256 random bits in
+  base64url followed by `_pnvault`; the stock web vault's states never end that way, so its sign-ins are untouched.
+- With that rule in place, a copy of this client served by Vaultwarden on `DOMAIN` itself would have its sign-ins
+  sent to the other host and refused there (the flow belongs to the tab that started it). Run one or the other.
+
+The `state` is checked against the one stored for the tab before the code is exchanged, flows expire after 10 minutes,
+and the PKCE verifier and state are deleted from sessionStorage as soon as the answer arrives.
+
 ## Project layout
 
 ```
 src/
   lib/crypto/    KDF, EncString, RSA and TOTP on Web Crypto
   lib/api/       Bitwarden client API calls and response types
-  lib/session.ts sign-in, tokens, lock and unlock; keys stay in memory
+  lib/session.ts sign-in (password and single sign-on), tokens, lock and unlock; keys stay in memory
+  lib/sso.ts     single sign-on state, PKCE and the callback; lib/invite.ts organization invitation links
   lib/vault/     decrypting a sync into view models, filters and search; drafts, edit payloads and writes
-  routes/        TanStack Router file routes: /login, /lock, /vault, /settings
+  routes/        TanStack Router file routes: /login, /sso, /lock, /vault, /settings
   features/      pages: auth (sign-in, unlock), vault (list, item, item form, palette) and settings
   components/ui/ shared primitives
 ```
