@@ -73,8 +73,9 @@ async function start(env = {}) {
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
       if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) return name
-    } catch {
+    } catch (error) {
       // Not listening yet.
+      console.error(error)
     }
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
@@ -160,6 +161,7 @@ async function check(name, test) {
     console.log(`  ✓ ${name}`)
   } catch (error) {
     failures += 1
+    console.error(error)
     console.log(`  ✗ ${name}\n    ${String(error.message).replaceAll("\n", "\n    ")}`)
   }
 }
@@ -402,14 +404,16 @@ try {
   for (const name of [...started].reverse()) docker("rm", "-f", name)
   try {
     docker("network", "rm", network)
-  } catch {
+  } catch (error) {
     // Not created.
+    console.error(error)
   }
   if (!process.env.VAULT_IMAGE && image) {
     try {
       docker("rmi", image)
-    } catch {
+    } catch (error) {
       // Not built.
+      console.error(error)
     }
   }
 }

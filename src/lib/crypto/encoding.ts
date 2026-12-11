@@ -22,8 +22,9 @@ export function bytesToUtf8(bytes: Bytes): string {
 export function bytesToText(bytes: Bytes): string | null {
   try {
     return strictDecoder.decode(bytes)
-  } catch {
-    // A TypeError that says only that the bytes aren't UTF-8.
+  } catch (error) {
+    // A TypeError that says only that the bytes aren't UTF-8: it carries none of them, so it may be logged.
+    console.error(error)
     return null
   }
 }

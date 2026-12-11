@@ -361,8 +361,11 @@ async function checkShown(subject: MoveSubject, itemKey: SymmetricKey): Promise<
     let text = decrypted.get(value)
     if (!text) {
       text = decryptString(value, itemKey).catch((error: unknown) => {
-        // Not logged: the error says only that the value isn't text.
-        if (error instanceof NotTextError) throw notText
+        if (error instanceof NotTextError) {
+          // Its message is fixed: it names no value.
+          console.error(error)
+          throw notText
+        }
         throw error
       })
       decrypted.set(value, text)
