@@ -10,7 +10,8 @@ import { ConflictError } from "./mutations"
 import { orgWriteKey } from "./org-guard"
 import { itemAccess, writableCollections } from "./organizations"
 import { buildCipherRequest } from "./payload"
-import { buildShareRequest } from "./share"
+import { ShareRefusedError, buildShareRequest } from "./share"
+import { shareObstacle } from "./share-guard"
 
 /**
  * Writes into organizations: creating an item there, moving a personal item there ("share"), and changing an
@@ -89,6 +90,10 @@ export async function shareItem(
   if (item.organizationId) throw new UserFacingError("This item already belongs to an organization.")
   if (item.broken) throw new UserFacingError("This item couldn't be decrypted, so it can't be moved.")
   const collectionIds = checkCollections(vault, owner.organizationId, owner.collectionIds)
+  // A move the guard refuses stops before the first-write question: no phrase to compare, no confirmation recorded,
+  // for a write that won't happen. `buildShareRequest` checks again, on the item it re-encrypts.
+  const obstacle = await shareObstacle(item.encrypted, getKeys().userKey)
+  if (obstacle) throw new ShareRefusedError(obstacle)
   const orgKey = await orgWriteKey(vault, owner.organizationId)
   const current = await checkRevision(item)
   const itemKey = (await itemKeysEnabled()) ? await newItemKey(orgKey) : null
