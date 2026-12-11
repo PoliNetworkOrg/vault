@@ -316,20 +316,29 @@ as the chain the proxies reported plus the one that connected. Other headers pas
 trustworthy as the ingress, which must accept traffic from Cloudflare alone or set it itself. A value that isn't a
 list of ranges stops the container at start.
 
-**Deploy a fixed build, and check where it came from.** `latest` moves with every push. Each build is also tagged
-`sha-<commit>` (the first seven characters of the commit it was built from), a tag that is never reused, and the
-workflow's summary lists the manifest's digest. Deploy by that tag or, better, by digest
+**Deploy a fixed build, by digest, and check where it came from.** Never deploy `latest` as a tag: it moves with
+every push. Each build is also tagged `sha-<commit>` (the first seven characters of the commit it was built from), a
+tag that is never reused, and the workflow's summary lists the manifest's digest. Deploy by that digest
 (`ghcr.io/polinetworkorg/vault@sha256:…`), and update deliberately. Every published image carries a signed build
-provenance attestation tying the digest to this repository's workflow and commit; check it before deploying:
+provenance attestation tying the multi-architecture manifest's digest to this repository's workflow and commit
+(the per-architecture images it points to are pushed unattested, so verify and deploy the manifest's digest, not
+theirs). Check it before deploying:
 
 ```sh
-gh attestation verify oci://ghcr.io/polinetworkorg/vault@sha256:<digest> -R PoliNetworkOrg/vault
+gh attestation verify oci://ghcr.io/polinetworkorg/vault@sha256:<digest> --repo PoliNetworkOrg/vault
 ```
 
-The build itself is pinned too: the base images by digest, the workflows' actions by commit, and the dependencies by
-the lockfile. pnpm installs no package version published less than a week ago (`minimumReleaseAge` in
+PoliNetwork's Flux follows `latest` but resolves it to a digest when it deploys (the ImagePolicy's
+`status.latestRef.digest`, which is what goes into the deployment). Verify that digest with the same command; a digest
+that doesn't verify wasn't built by this repository's workflow.
+
+The build itself is pinned too: the base images by digest, the workflows' actions by commit, pnpm itself by hash
+(`packageManager` in `package.json`, checked by corepack), and the dependencies by the lockfile. pnpm installs no package version published less than a week ago (`minimumReleaseAge` in
 `pnpm-workspace.yaml`), which keeps out most malicious releases, since they are usually found and pulled within days.
 Dependabot proposes the updates weekly, one grouped pull request per ecosystem, with the same one-week delay.
+
+The build ships its source maps (`build.sourcemap` in `vite.config.ts`), in the image too: the code is GPL and public,
+so they reveal nothing, and they make a user's error report readable. A deliberate choice, not an oversight.
 
 **Served by Vaultwarden.** Build, then let Vaultwarden serve the output instead of its bundled web vault:
 
