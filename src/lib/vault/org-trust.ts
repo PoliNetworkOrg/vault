@@ -301,6 +301,8 @@ export class WriteCancelledError extends UserFacingError {
 export interface WriteConfirmationRequest {
   organizationId: string
   name: string
+  /** The pin of the key the write would use (`orgKeyPin`): writes share a question only for the same key. */
+  pin: string
   /** The fingerprint phrase of the key the write would use. */
   words: string[]
   /** Why the key couldn't be checked against the organization's data, if it couldn't. */
@@ -369,6 +371,7 @@ export async function orgKeyForWrite(organization: GuardedOrganization, context:
   const answer = await context.confirm({
     organizationId: organization.id,
     name: organization.name,
+    pin,
     words: await orgFingerprint(raw, organization.id),
     unverified: gate.unverified,
   })

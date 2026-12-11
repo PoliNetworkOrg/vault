@@ -19,7 +19,11 @@ import { type WriteConfirmation, trustStore } from "./org-trust-store"
 export type WriteConfirmer = (request: WriteConfirmationRequest) => Promise<WriteConfirmation | null>
 
 let confirmer: WriteConfirmer | null = null
-/** One question per organization at a time: writes that meet the same unconfirmed key share the answer. */
+/**
+ * One question per organization and key at a time: writes that meet the same unconfirmed key share the answer. Keyed
+ * by the key's pin too, so a write that meets another key for the same organization (the server swapped it in the
+ * meantime) gets its own question, with that key's phrase, instead of an answer given for a phrase it never showed.
+ */
 const asking = new Map<string, Promise<WriteConfirmation | null>>()
 
 /**
@@ -34,13 +38,15 @@ export function setWriteConfirmer(next: WriteConfirmer | null): () => void {
   }
 }
 
-function confirm(request: WriteConfirmationRequest): Promise<WriteConfirmation | null> {
+/** Asks the registered confirmer, sharing the question with writes waiting on the same organization and key. */
+export function confirmFirstWrite(request: WriteConfirmationRequest): Promise<WriteConfirmation | null> {
   const current = confirmer
   if (!current) return Promise.resolve(null)
-  let answer = asking.get(request.organizationId)
+  const id = `${request.organizationId}\u0000${request.pin}`
+  let answer = asking.get(id)
   if (!answer) {
-    answer = current(request).finally(() => asking.delete(request.organizationId))
-    asking.set(request.organizationId, answer)
+    answer = current(request).finally(() => asking.delete(id))
+    asking.set(id, answer)
   }
   return answer
 }
@@ -55,7 +61,7 @@ function guardContext(): GuardContext {
       return keys.privateKey.decrypt(encrypted)
     },
     store: trustStore,
-    confirm: confirmer ? confirm : undefined,
+    confirm: confirmer ? confirmFirstWrite : undefined,
   }
 }
 

@@ -70,7 +70,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     the nudge stays; Cancel sends nothing (`WriteCancelledError`). With no confirmer registered, the write is refused.
     A key that doesn't open the organization's existing data, or that has none, is "unverified": it is pinned only once
     compared, so until then every write asks. A missing record (cleared storage, another browser) is a first sighting:
-    never trusted, always asked.
+    never trusted, always asked. Writes waiting at the same time share one question only when they met the same key
+    (`confirmFirstWrite` dedupes by organization id and pin): an answer given for one key's phrase never covers another.
   - **Organizations are tracked by id.** An organization that disappears from the sync is reported (never silently
     forgotten); a new id whose name matches (NFKC, case and spaces folded) one the book already knew is a look-alike
     and every write to it is blocked until the user reviews it. A new organization on a device that already knew
