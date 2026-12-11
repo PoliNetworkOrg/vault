@@ -43,7 +43,7 @@ function nodeDecrypt(value: string, key: Buffer): Buffer {
 }
 
 describe.each<[string, KdfConfig]>([
-  ["PBKDF2", { type: KdfType.Pbkdf2, iterations: 100_000 }],
+  ["PBKDF2", { type: KdfType.Pbkdf2, iterations: 600_000 }],
   ["Argon2id (the default)", DEFAULT_KDF],
 ])("new account keys with %s", (_, kdf) => {
   const password = "correct horse battery staple"

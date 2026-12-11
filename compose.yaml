@@ -91,7 +91,11 @@ services:
   # then open http://127.0.0.1:8180.
   web:
     profiles: [web]
-    build: .
+    build:
+      context: .
+      # The development server signs in with the master password; the published image is single sign-on only.
+      args:
+        VITE_SSO_ONLY: "false"
     environment:
       VAULTWARDEN_UPSTREAM: http://vaultwarden:80
     ports:

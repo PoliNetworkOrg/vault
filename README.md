@@ -20,8 +20,9 @@ same model:
 
 ## What it does today
 
-- Sign in with the master password (PBKDF2 or Argon2id accounts), with two-step login through an authenticator app,
-  email or YubiKey OTP.
+- Sign in with the master password (PBKDF2 from 600,000 iterations, or Argon2id), with two-step login through an
+  authenticator app, email or YubiKey OTP. A build with `VITE_SSO_ONLY=true` leaves this out entirely (see
+  [Single sign-on only builds](#single-sign-on-only-builds)).
 - Single sign-on through the server's OpenID Connect provider (Vaultwarden's `SSO_ENABLED`, including `SSO_ONLY`),
   then unlock with the master password, which single sign-on doesn't replace. Accounts created by single sign-on
   choose their master password on first sign-in; organization invitations are accepted along the way.
@@ -171,6 +172,20 @@ WEB_VAULT_FOLDER=/path/to/dist
 
 With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the mount point. The build is also in the
 image at `/usr/share/nginx/html`. The admin panel (`/admin`) and the API are unaffected.
+
+### Single sign-on only builds
+
+`VITE_SSO_ONLY=true` at build time (`VITE_SSO_ONLY=true pnpm build`, or `--build-arg VITE_SSO_ONLY=true` for the
+image) removes the master password sign-in form and the email code that goes with it from the app. Signing in with
+the master password sends the server a hash derived with key settings the server itself announces beforehand, so a
+malicious server could ask for cheap settings and brute-force the hash. With single sign-on the master password only
+unlocks the vault, in the browser, and nothing derived from it reaches the server. Because the switch is in the build,
+no answer from the server can bring the form back.
+
+**The published image is single sign-on only** (`VITE_SSO_ONLY` defaults to `true` in the `Dockerfile`): it is built for
+PoliNetwork's server, where `SSO_ONLY=true`. For a server that signs in with the master password, build the image with
+`--build-arg VITE_SSO_ONLY=false` (`compose.yaml`'s `web` profile does, for the development server). `pnpm build`
+defaults to `false`.
 
 Either way the build respects Vaultwarden's Content Security Policy: no inline scripts, no `eval`, fonts bundled. The
 image sends a stricter subset of that policy, so a build that works there works under Vaultwarden too.

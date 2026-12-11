@@ -15,6 +15,9 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   Check the returned `state` against the tab's flow before exchanging a code, keep the state suffix `_pnvault` (a
   reverse proxy matches it, see the README), and keep codes out of the router and the history (`captureSsoCallback`).
   Never enroll in an organization's account recovery: that encrypts the user key to a key the server provides.
+  A build with `VITE_SSO_ONLY=true` (`src/lib/build-config.ts`, the published image's default) has no master password
+  sign-in and no email code with a password hash: decide it at build time, never from a server answer, and keep
+  `startSignIn` and `sendEmailLoginCode` refusing it too.
 - **Route loaders return no decrypted data.** The router keeps loader data in its match cache after a page is left,
   out of reach of the query cache's clearing. Loaders only warm the query cache (`src/routes/vault.tsx`).
 - **Decrypted values never shape a request.** EncStrings are not bound to their field, so a malicious server can swap

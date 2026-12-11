@@ -11,6 +11,7 @@ import {
   serverEnvironment,
 } from "@/lib/api/identity"
 import type { MasterPasswordPolicy, TokenErrorResponse, TokenResponse } from "@/lib/api/types"
+import { SSO_ONLY } from "@/lib/build-config"
 import { clearClipboardNow } from "@/lib/clipboard"
 import { DEFAULT_KDF, assertModernProtectedUserKey, generateAccountKeys, openUserKey } from "@/lib/crypto/account-keys"
 import { DecryptionError, PrivateKey, decryptBytes } from "@/lib/crypto/enc-string"
@@ -176,6 +177,8 @@ export interface SignInAttempt {
 }
 
 export async function startSignIn(email: string, password: string): Promise<SignInAttempt> {
+  // Not reachable from the UI of such a build; refused here too, before the server is asked for KDF settings.
+  if (SSO_ONLY) throw new Error("Master password sign-in isn't part of this build")
   const normalized = email.trim()
   const kdf = await prelogin(normalized)
   const masterKey = await deriveMasterKey(password, normalized, kdf)

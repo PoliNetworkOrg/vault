@@ -124,6 +124,8 @@ describe("drafts stay out of the URL", () => {
 describe("KDF settings from the server (M3)", () => {
   it.each([
     { type: KdfType.Pbkdf2, iterations: 5000 },
+    { type: KdfType.Pbkdf2, iterations: 100_000 },
+    { type: KdfType.Pbkdf2, iterations: 599_999 },
     { type: KdfType.Pbkdf2, iterations: 1e15 },
     { type: KdfType.Pbkdf2, iterations: 600000.5 },
     { type: KdfType.Argon2id, iterations: 3, memory: 1048576, parallelism: 4 },

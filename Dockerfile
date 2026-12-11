@@ -6,7 +6,11 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN --mount=type=cache,id=pnpm,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
 COPY . .
-RUN pnpm build
+# Single sign-on as the only way in, with no master password sign-in form for a server to bring back (see the README).
+# The published image is built for PoliNetwork, which signs in only with single sign-on; build with
+# `--build-arg VITE_SSO_ONLY=false` for a server that signs in with the master password.
+ARG VITE_SSO_ONLY=true
+RUN VITE_SSO_ONLY=${VITE_SSO_ONLY} pnpm build
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine AS runner
 # Where the Vaultwarden server answers, without a trailing slash.

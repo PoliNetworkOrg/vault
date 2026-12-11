@@ -10,10 +10,11 @@ export type KdfConfig =
 /**
  * The range of settings accepted from the server. The KDF parameters come from the server before sign-in, so a
  * malicious server could ask for a cheap hash of the master password (the floor) or hang the tab (the ceiling).
- * The PBKDF2 floor is Bitwarden's default before 2023, above the 5,000 its clients still accept, so only accounts
- * that never raised their settings since 2018 are refused. The ceilings are Bitwarden's.
+ * The PBKDF2 floor is 600,000 iterations: OWASP's recommendation, and Bitwarden's minimum for setting a KDF (its
+ * clients still accept 5,000 at sign-in). Accounts below it raise it in a stock Bitwarden client first. The Argon2id
+ * floor and the ceilings are Bitwarden's.
  */
-const PBKDF2_ITERATIONS = { min: 100_000, max: 2_000_000 }
+const PBKDF2_ITERATIONS = { min: 600_000, max: 2_000_000 }
 const ARGON2_ITERATIONS = { min: 2, max: 10 }
 const ARGON2_MEMORY_MIB = { min: 16, max: 1024 }
 const ARGON2_PARALLELISM = { min: 1, max: 16 }

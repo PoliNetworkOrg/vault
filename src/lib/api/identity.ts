@@ -1,3 +1,4 @@
+import { SSO_ONLY } from "@/lib/build-config"
 import { type KdfConfig, KdfType, WeakKdfError } from "@/lib/crypto/kdf"
 
 import { ApiError, apiFetch } from "./client"
@@ -117,6 +118,8 @@ export function refreshGrant(refreshToken: string): Promise<TokenResponse> {
  * device's pending sign-in.
  */
 export async function sendEmailLoginCode(credentials: { email: string; passwordHash: string } | null): Promise<void> {
+  // A build with `VITE_SSO_ONLY` never sends a master password hash to sign in (`src/lib/build-config.ts`).
+  if (SSO_ONLY && credentials) throw new Error("Master password sign-in isn't part of this build")
   await apiFetch("/api/two-factor/send-email-login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
