@@ -15,6 +15,7 @@ import {
   itemKeysEnabled,
   newItemKey,
   rekeyItem,
+  SERVER_SUPPORT_TTL_MS,
   resetItemKeySupport,
   serverStoresItemKeys,
 } from "./item-key"
@@ -248,6 +249,26 @@ describe("the server gate", () => {
     answer = () => new Response(JSON.stringify({ version: "2023.1.0" }))
     expect(await itemKeysEnabled()).toBe(false)
     expect(calls).toHaveLength(3)
+  })
+
+  it("asks /api/config again once its answer is old, not only after a reload", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      const calls: string[] = []
+      vi.stubGlobal("fetch", async (input: string) => {
+        calls.push(input)
+        return new Response(JSON.stringify({ version: "2023.1.0" }))
+      })
+      expect(await itemKeysEnabled({ required: false, pinKey: null })).toBe(false)
+      vi.advanceTimersByTime(SERVER_SUPPORT_TTL_MS - 1)
+      expect(await itemKeysEnabled({ required: false, pinKey: null })).toBe(false)
+      expect(calls).toHaveLength(1)
+      vi.advanceTimersByTime(1)
+      expect(await itemKeysEnabled({ required: false, pinKey: null })).toBe(false)
+      expect(calls).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

@@ -50,19 +50,33 @@ export function serverStoresItemKeys(version: unknown): boolean {
   return true
 }
 
-let support: Promise<boolean> | null = null
+/** How long the server's answer is kept: a tab left open for days asks again, as a reload would. */
+export const SERVER_SUPPORT_TTL_MS = 10 * 60_000
 
-/** What the server says, asked once per page; a failure isn't kept, so the next write asks again. */
+let support: { answer: Promise<boolean>; at: number } | null = null
+
+/**
+ * What the server says, kept for a while (`SERVER_SUPPORT_TTL_MS`) rather than for the page's life; a failure isn't
+ * kept, so the next write asks again. Either stale answer is harmless: a cached yes keeps writing item keys, which
+ * this device does from then on anyway (`itemKeys` in the trust book), and a cached no exists only in a build that
+ * doesn't require them, where it means items without keys until the answer is asked again.
+ */
 function serverSupport(): Promise<boolean> {
-  support ??= apiFetch<{ version?: unknown }>("/api/config").then(
-    (config) => serverStoresItemKeys(config.version),
-    (error: unknown) => {
-      console.error(error)
-      support = null
-      return false
-    }
-  )
-  return support
+  const now = Date.now()
+  if (support && now - support.at < SERVER_SUPPORT_TTL_MS) return support.answer
+  const asked = {
+    at: now,
+    answer: apiFetch<{ version?: unknown }>("/api/config").then(
+      (config) => serverStoresItemKeys(config.version),
+      (error: unknown) => {
+        console.error(error)
+        if (support === asked) support = null
+        return false
+      }
+    ),
+  }
+  support = asked
+  return asked.answer
 }
 
 /** A write that would give an item no key of its own, where this client doesn't allow that. Nothing was sent. */
