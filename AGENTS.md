@@ -18,6 +18,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   A build with `VITE_SSO_ONLY=true` (`src/lib/build-config.ts`, the published image's default) has no master password
   sign-in and no email code with a password hash: decide it at build time, never from a server answer, and keep
   `startSignIn` and `sendEmailLoginCode` refusing it too.
+- **Revocation reaches an open tab.** The vault page checks `/api/accounts/revision-date` every 90 seconds while
+  visible (`src/lib/vault/revision.ts`): a newer revision syncs, a session the server refuses signs out, and a sync
+  drops the cached history of items it no longer has (`pruneDetachedQueries`). New per-item queries holding decrypted
+  data use the `item-history` or `item-activity` key shape, or are added to the pruning.
 - **Route loaders return no decrypted data.** The router keeps loader data in its match cache after a page is left,
   out of reach of the query cache's clearing. Loaders only warm the query cache (`src/routes/vault.tsx`).
 - **Decrypted values never shape a request.** EncStrings are not bound to their field, so a malicious server can swap

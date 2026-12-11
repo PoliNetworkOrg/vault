@@ -101,6 +101,8 @@ export interface Vault {
   organizations: VaultOrganization[]
   collections: VaultCollection[]
   policies: VaultPolicy[]
+  /** The server's revision date when the vault was synced, in milliseconds (`revision.ts`); set by `vaultQuery`. */
+  revision?: number | null
 }
 
 export const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true })

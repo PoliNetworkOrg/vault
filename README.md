@@ -45,7 +45,9 @@ same model:
   as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
   against a server swapping the organization's key: see [AGENTS.md](AGENTS.md).
 - Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server and come back to the item
-  that was open, sign out. Items marked for master password re-prompt ask for the password again.
+  that was open, sign out. While the vault is open and the tab visible, the client asks the server every 90 seconds
+  whether anything changed: a change syncs the vault (removal from an organization takes its items off the screen),
+  and a session the server ended (signed out everywhere, device removed) signs out. Items marked for master password re-prompt ask for the password again.
 - Create logins, secure notes, cards and identities in the personal vault or an organization, optionally in a folder, and edit items of
   every type (SSH keys except their key material): name, notes, favorite, folder, master password re-prompt, custom
   fields, websites (add, remove, reorder), TOTP keys, card and identity fields. Organization items can be edited where
