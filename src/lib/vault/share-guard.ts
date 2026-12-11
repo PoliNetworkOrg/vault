@@ -313,7 +313,10 @@ function hasControlCharacters(text: string): boolean {
   return false
 }
 
-/** A line break of any kind: the item's name is one line in every view, so a name holding one is never fully shown. */
+/**
+ * A line break of any kind: every view shows the item's name as one line of text (the pane wraps it, folding line
+ * breaks into spaces; the list truncates it), so a name holding one never shows as it is.
+ */
 const LINE_BREAK = /[\n\r\u0085\u2028\u2029]/
 
 /** What the user calls the place at `path`, for a refusal that says where to look. */
@@ -348,8 +351,9 @@ function placeName(path: ItemPath): string {
  * Every `shown` value of the item, decrypted once with the item's key, MAC verified, and decoded as strict UTF-8
  * text without control characters (other than tab and line breaks), and a name without line breaks. The view decodes
  * for display, so a value that isn't text (the account's private key, another item's key) would be shown as
- * replacement characters, if at all, while the move re-encrypts its bytes; and it shows the name on one line, clamped,
- * so a name with line breaks could carry more than is on screen. Returns the texts by EncString, for `checkValues`.
+ * replacement characters, if at all, while the move re-encrypts its bytes; and it shows the name as one line of text,
+ * folding line breaks into spaces, so a name with them doesn't show as it is. The pane shows the whole name, never
+ * clamped, however long. Returns the texts by EncString, for `checkValues`.
  */
 async function checkShown(subject: MoveSubject, itemKey: SymmetricKey): Promise<Map<string, string>> {
   const places = encStrings(subject).filter(([path]) => ruleAt(path) === "shown")

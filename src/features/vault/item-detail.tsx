@@ -376,8 +376,7 @@ export function ItemDetail({
                 id={titleId}
                 tabIndex={-1}
                 data-item-title
-                title={item.name}
-                className="line-clamp-3 text-[22px] leading-tight font-semibold [overflow-wrap:anywhere] outline-none shell:text-2xl"
+                className="text-[22px] leading-tight font-semibold [overflow-wrap:anywhere] outline-none shell:text-2xl"
               >
                 {item.name}
               </Heading>

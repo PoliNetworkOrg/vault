@@ -906,3 +906,16 @@ describe("items of a type this app doesn't show (F-2)", () => {
     ).rejects.toBeInstanceOf(ShareRefusedError)
   })
 })
+
+describe("the item's name in the pane (F-3)", () => {
+  it("shows a long name whole, wrapped, never clamped", async () => {
+    const { userKey, user } = await keys()
+    // A token-like single line, as a value moved into the name would be: far more than three lines of the title.
+    const name = `otpauth://totp/${"x".repeat(400)}?secret=JBSWY3DPEHPK3PXP`
+    const view = await rendered(harmless(userKey, { name: encrypt(name, userKey) }), user)
+    const title = /<h2[^>]*data-item-title[^>]*>([^<]*)<\/h2>/.exec(view)
+    expect(title?.[1]).toBe(name)
+    expect(title?.[0]).not.toMatch(/line-clamp|truncate/)
+    expect(title?.[0]).toMatch(/overflow-wrap:anywhere/)
+  })
+})
