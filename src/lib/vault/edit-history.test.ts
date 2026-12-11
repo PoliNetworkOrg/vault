@@ -6,8 +6,8 @@ import * as node from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { ApiError } from "@/lib/api/client"
-import { type Cipher, CipherType } from "@/lib/api/types"
-import { encryptString } from "@/lib/crypto/enc-string"
+import { type Cipher, CipherType, FieldType } from "@/lib/api/types"
+import { encryptBytes, encryptString } from "@/lib/crypto/enc-string"
 import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 const raw = node.randomBytes(64)
@@ -408,6 +408,28 @@ describe("an edit that gives an item its own key", () => {
       "another type's section",
       async () => {
         server.cipher.identity = { ssn: await encryptString("another item's password", userKey) }
+      },
+    ],
+    [
+      // The password history is decrypted only when opened, so the item view shows the item as usual (B-1).
+      "the account's private key in its password history",
+      async () => {
+        server.cipher.passwordHistory = [
+          { password: await encryptBytes(new Uint8Array(node.randomBytes(1200)), userKey), lastUsedDate: "2026-01-01" },
+        ]
+      },
+    ],
+    [
+      "control characters in a hidden field",
+      async () => {
+        server.cipher.fields = [
+          {
+            type: FieldType.Hidden,
+            name: await encryptString("PIN", userKey),
+            value: await encryptString("\u0001\u0002\u0003", userKey),
+            linkedId: null,
+          },
+        ]
       },
     ],
   ])("doesn't give a key to an item holding %s, so nothing planted is laundered (A-01)", async (_, plant) => {

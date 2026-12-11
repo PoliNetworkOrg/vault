@@ -81,9 +81,9 @@ export async function createItem(draft: ItemDraft, vault: Vault): Promise<Cipher
  * Re-encrypting under a new key is what a move into an organization does, so it passes the same guard first
  * (`inspectMove` in `share-guard.ts`): otherwise a value the server planted where the view doesn't show it would come
  * out verifying under the item's own key, laundered for the next move. An item the guard refuses, or that can't be
- * re-encrypted faithfully, is edited without the migration; null then.
+ * re-encrypted faithfully, is edited without the migration; null then. Exported for `share-guard.test.ts`.
  */
-async function migrateToItemKey(
+export async function migrateToItemKey(
   id: string,
   body: CipherRequest,
   attachments: Cipher["attachments"],

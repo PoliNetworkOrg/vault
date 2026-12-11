@@ -43,9 +43,13 @@ function LoginFields({ item }: { item: VaultItem }) {
           )}
           {login.totp &&
             (item.viewPassword ? (
-              <CustomFieldRow label="Verification code">
-                <TotpCode secret={login.totp} />
-              </CustomFieldRow>
+              <>
+                <CustomFieldRow label="Verification code">
+                  <TotpCode secret={login.totp} />
+                </CustomFieldRow>
+                {/* The key itself, behind Show: what a move into an organization hands over (`share-guard.ts`). */}
+                <FieldRow label="Authenticator key" value={login.totp} kind="secret" />
+              </>
             ) : (
               <HiddenFieldRow label="Verification code" />
             ))}
@@ -398,8 +402,12 @@ export function ItemDetail({
 
         {item.broken ? (
           <InlineAlert>
-            This item couldn't be decrypted with your keys. It may belong to an organization you no longer have access
-            to.
+            {item.organizationId
+              ? "This item couldn't be decrypted with your keys. It may belong to an organization you no longer have " +
+                "access to."
+              : // A value that doesn't open, or isn't text where text belongs (`NotTextError`): not written by an app.
+                "This item couldn't be decrypted with your key: part of it doesn't open, or isn't text where text " +
+                "belongs. The server may have changed it."}
           </InlineAlert>
         ) : unlocked ? (
           body

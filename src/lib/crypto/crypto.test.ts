@@ -7,7 +7,9 @@ import { describe, expect, it } from "vite-plus/test"
 import {
   DecryptionError,
   EncryptionError,
+  NotTextError,
   PrivateKey,
+  decryptBytes,
   decryptString,
   encryptBytes,
   encryptString,
@@ -35,6 +37,18 @@ describe("EncString", () => {
     const key = await importSymmetricKey(new Uint8Array(raw))
     const value = encryptType2("correct horse battery staple ✓", raw.subarray(0, 32), raw.subarray(32))
     expect(await decryptString(value, key)).toBe("correct horse battery staple ✓")
+  })
+
+  it("refuses a value that opens but isn't UTF-8 text, such as key material", async () => {
+    const key = await importSymmetricKey(new Uint8Array(raw))
+    const iv = node.randomBytes(16)
+    const cipher = node.createCipheriv("aes-256-cbc", raw.subarray(0, 32), iv)
+    const data = Buffer.concat([cipher.update(Buffer.from([0x30, 0x82, 0xff, 0xfe, 0x80])), cipher.final()])
+    const mac = node.createHmac("sha256", raw.subarray(32)).update(iv).update(data).digest()
+    const value = `2.${b64(iv)}|${b64(data)}|${b64(mac)}`
+    await expect(decryptString(value, key)).rejects.toBeInstanceOf(NotTextError)
+    // The bytes themselves still open, for the values that are bytes (keys).
+    expect([...(await decryptBytes(value, key))]).toEqual([0x30, 0x82, 0xff, 0xfe, 0x80])
   })
 
   it("rejects a value whose MAC doesn't match", async () => {

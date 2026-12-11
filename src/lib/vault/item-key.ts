@@ -31,7 +31,7 @@ import { UserFacingError } from "@/lib/user-error"
 import { itemKeySupportSeen, rememberItemKeySupport } from "./account-trust"
 import { HISTORY_FILE_NAME } from "./history-file-name"
 import { type TrustStore, trustStore } from "./org-trust-store"
-import type { MovableAttachment } from "./share-guard"
+import { ANOTHER_APP, type MovableAttachment } from "./share-guard"
 import { decryptUri } from "./uri-checksum"
 
 export const ITEM_KEY_MIN_SERVER_VERSION = "2024.2.0"
@@ -156,9 +156,7 @@ export function reencryptor(from: SymmetricKey, to: SymmetricKey) {
     const parsed = parseEncString(value)
     // Type 0 can't open under any key this client holds (every key is 64 bytes, `openUserKey`): refused up front.
     if (parsed.type !== EncType.AesCbc256HmacSha256) {
-      throw new ShareRefusedError(
-        "This item holds a value this app can't re-encrypt. Move it with another Bitwarden app."
-      )
+      throw new ShareRefusedError(`This item holds a value this app can't re-encrypt. ${ANOTHER_APP}`)
     }
     try {
       return await encryptBytes(await decryptBytes(value, from), to)

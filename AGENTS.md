@@ -97,16 +97,25 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     an item its own key) decrypts every value and encrypts it again under a key others may hold, so a server that
     planted another value there (another item's key, the account's private key) would read it back. `inspectMove`
     (`src/lib/vault/share-guard.ts`) runs first in `shareItem`, `buildShareRequest` and `migrateToItemKey`. Every place
-    a change of key re-encrypts is in `movePolicy`, as `shown` (the item view shows it, secrets behind Show), `checked`
-    (it must decrypt to its kind: a 64-byte item key, a TOTP key that parses, a checksum that matches, a yes/no field
-    that is "true" or "false", a linked field without a value), `replaced` or `refused` (passkeys, which this client
-    doesn't show). An EncString anywhere else, a section of another item type, or any attachment other than the
+    a change of key re-encrypts is in `movePolicy`, as `shown` (the item view shows it, secrets behind Show, the
+    authenticator key included, and it decodes as text: strict UTF-8 without control characters other than tab and
+    line breaks, decrypted once in `checkShown`), `checked` (it must decrypt to its kind: a 64-byte item key, a
+    checksum that matches; the authenticator key must also parse and a yes/no field be "true" or "false"),
+    `replaced` or `refused` (passkeys, which this client doesn't show). The view decrypts text strictly too
+    (`decryptString` throws `NotTextError`): binary plaintext, such as a key planted where text belongs, marks the
+    item broken instead of being shown as replacement characters while a move would re-encrypt its bytes. A linked
+    field holding a value, an EncString anywhere else, a section of another item type, or any attachment other than the
     item's own version history (its name, a 64-byte key, and contents that download, MAC-verify and parse as this
     item's history) refuses the move; a migrating edit then goes ahead without the migration, so this client never
     launders a planted value under a fresh item key. History files are re-wrapped from their checked key with a fresh
     encryption of the constant name, never from what the server sent. A personal item always shows its password (the
     server's `viewPassword` applies to organizations only). Add a place to `movePolicy` only with its rendering or its
-    check: `share-guard.test.ts` renders the item view and plants a foreign value in every place.
+    check: `share-guard.test.ts` renders the item view, and plants key material (64 random bytes, a 1200-byte blob)
+    in every place, for the move and the migrating edit. What the format can't rule out: every value of an item
+    without its own key is under the user key, so the server can swap a text value of another such item (its
+    password, its notes) into a shown place of this one. It is on screen, secrets behind Show, so the user can see it
+    before moving; items with keys of their own can't exchange values this way. The refusal never points to another
+    Bitwarden app as a way round: those move everything without these checks (`ANOTHER_APP`).
 - **Every item gets a key of its own.** New items, items moved into an organization and keyless items on their next
   edit get a 64-byte item key from `crypto.getRandomValues`, wrapped as a type 2 EncString under the owner's key (the
   user key, or the organization key from `orgWriteKey`) by `newItemKey` (`src/lib/vault/item-key.ts`); only 64-byte

@@ -124,13 +124,20 @@ encryption, server version 2024.2.0 and later):
   with a message instead of losing data.
 - A move hands the organization only what the item shows. The Bitwarden format doesn't tie an encrypted value to its
   place, so a malicious server could put another value encrypted under the same key (another item's key, the
-  account's private key) where this client doesn't show it, and read it back after the move. So every value a move
-  re-encrypts is either shown in the item view or checked to be of its kind (a verification code key that parses, a
-  yes/no field that is yes or no, a linked field without a value), and the client refuses to move, with "move it with
-  another Bitwarden app", an item holding a passkey (this client doesn't show passkeys), data of another item type, or
-  an attachment other than its own version history (checked by downloading it and reading it as this item's
-  history). What it can't rule out is a value of the same kind swapped in from another item (another item's password
-  in this item's password field): check an item before moving it.
+  account's private key) where this client doesn't show it, or where it shows only a mask, and read it back after
+  the move. So every value a move re-encrypts is either shown in the item view, and decodes as text (strict UTF-8,
+  no control characters but tabs and line breaks: keys are binary), or checked to be of its kind (an item key of 64
+  bytes, a website checksum that matches). The authenticator key is shown too, behind Show, and must also parse; a
+  yes/no field must be yes or no. The view reads text just as strictly: an item holding binary data where text
+  belongs is shown as one that couldn't be decrypted, not as garbled characters. The client refuses to move an item
+  holding a passkey (this client doesn't show passkeys), a linked field with a value, data of another item type, a
+  value that isn't text, or an attachment other than its own version history (checked by downloading it and reading
+  it as this item's history). It says the item can't be moved safely here, and doesn't suggest another Bitwarden
+  app as a way round: their move has none of these checks and hands the organization everything the item holds,
+  seen or not, so check such an item in that app first. What can't be ruled out is a text value swapped in from
+  another item without a key of its own (all their values are under the user key): another item's password in this
+  item's password field, or its notes in a hidden field. It is on screen, secrets behind Show: check an item,
+  revealing its secrets, before moving it.
 - Editing an item without a key gives it one, as current Bitwarden clients do: the edit is built as usual, then the
   whole item is encrypted again under a new key, its version history files are re-wrapped in the same request, and the
   new version history file is uploaded under the new key before the edit is sent. An item that can't be carried over

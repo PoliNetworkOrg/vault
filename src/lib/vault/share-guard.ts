@@ -1,5 +1,5 @@
 import { type CipherAttachment, CipherType, FieldType, identityFields } from "@/lib/api/types"
-import { DecryptionError, decryptBytes, decryptOptional } from "@/lib/crypto/enc-string"
+import { DecryptionError, NotTextError, decryptBytes, decryptString } from "@/lib/crypto/enc-string"
 import { type Bytes, bytesToUtf8 } from "@/lib/crypto/encoding"
 import { type SymmetricKey, takeAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import { parseTotp } from "@/lib/crypto/totp"
@@ -12,7 +12,9 @@ import { decryptUri } from "./uri-checksum"
  * item its own key, encrypts it again under another key. `[]` stands for any entry of a list.
  *
  * - `shown`: the item view shows the value (secrets behind Show), so the user sees what is handed over. Only on the
- *   item's own type: another type's section is refused (`sectionOf`).
+ *   item's own type: another type's section is refused (`checkStructure`). It must also decode as text
+ *   (`checkShown`): binary plaintext, such as the account's private key or another item's key, would be shown as
+ *   replacement characters while the move re-encrypts its bytes. The item view marks such an item broken.
  * - `checked`: not shown as it is, so the value must decrypt to its kind (`checkValues`), which a value planted from
  *   elsewhere (a key, another item's password) doesn't.
  * - `replaced`: never re-encrypted from its own value: the move or the edit writes it anew.
@@ -20,7 +22,7 @@ import { decryptUri } from "./uri-checksum"
  *
  * Every place where the move may re-encrypt an EncString is listed here; an EncString anywhere else refuses the move
  * (`unmodelledEncStrings`). The test in `share-guard.test.ts` renders the item view to prove every `shown` place is
- * shown and plants a foreign value in every `checked` and `refused` one, so a place can't be added without either.
+ * shown, and plants key material in every place, so a place can't be added without either.
  */
 export const movePolicy = {
   name: "shown",
@@ -29,8 +31,8 @@ export const movePolicy = {
   key: "checked",
   "login.username": "shown",
   "login.password": "shown",
-  // The view shows the codes, not the key: it must parse as an authenticator key.
-  "login.totp": "checked",
+  // The authenticator key, behind Show beside its codes; it must also parse as one (`checkValues`).
+  "login.totp": "shown",
   // Older servers and clients read the first website from here: set to the first website kept (`vouchedUris`).
   "login.uri": "replaced",
   "login.uris[].uri": "shown",
@@ -81,12 +83,14 @@ const sections = {
 /** A serialized EncString, the same test the share path re-encrypts by: `<type>.<base64>` parts joined by `|`. */
 const ENC_STRING = /^\d+\.[A-Za-z0-9+/]+={0,2}(\|[A-Za-z0-9+/]+={0,2})*$/
 
-/** The paths of `value` holding an EncString, `[]` for list entries, skipping the server's bookkeeping at the top. */
-function encStringPaths(value: unknown): string[] {
-  const found: string[] = []
+/**
+ * The EncStrings of `value` with their paths, `[]` for list entries, skipping the server's bookkeeping at the top.
+ */
+function encStrings(value: unknown): [path: string, value: string][] {
+  const found: [string, string][] = []
   const walk = (entry: unknown, path: string) => {
     if (typeof entry === "string") {
-      if (ENC_STRING.test(entry)) found.push(path)
+      if (ENC_STRING.test(entry)) found.push([path, entry])
     } else if (Array.isArray(entry)) {
       for (const item of entry) walk(item, `${path}[]`)
     } else if (entry !== null && typeof entry === "object") {
@@ -98,6 +102,8 @@ function encStringPaths(value: unknown): string[] {
   }
   return found
 }
+
+const encStringPaths = (value: unknown) => encStrings(value).map(([path]) => path)
 
 /**
  * The paths of the item where an EncString sits outside the places this client models (`movePolicy`). Server
@@ -137,7 +143,13 @@ const defaultReader: AttachmentReader = async (...args) => (await import("./hist
 
 export type MoveInspection = { obstacle: string } | { obstacle: null; attachments: MovableAttachment[] }
 
-const ANOTHER_APP = "Move it with another Bitwarden app."
+/**
+ * Where a refusal leaves the user. Another Bitwarden app moves an item without any of these checks, handing the
+ * organization everything the item holds, seen or not: it is no safe way round.
+ */
+export const ANOTHER_APP =
+  "It can't be moved safely here. Moving it with another Bitwarden app hands everything it holds to the " +
+  "organization, including what you can't see, so check the item there first."
 const SAFE_ID = /^[A-Za-z0-9-]{1,64}$/
 
 /** A refusal: thrown inside the checks, returned by `inspectMove`. The message names no value. */
@@ -160,10 +172,7 @@ export async function inspectMove(
 ): Promise<MoveInspection> {
   try {
     if (unmodelledEncStrings(subject).length > 0) {
-      throw new Obstacle(
-        "This item holds encrypted data this app doesn't recognise, and moving it would hand that data to the " +
-          `organization. ${ANOTHER_APP}`
-      )
+      throw new Obstacle(`This item holds encrypted data this app doesn't recognise. ${ANOTHER_APP}`)
     }
     checkStructure(subject)
     let itemKey = key
@@ -172,7 +181,8 @@ export async function inspectMove(
       if (raw.length !== 64) throw new Obstacle("This item's key has an unexpected size, so it can't be moved.")
       itemKey = await takeAuthenticatedKey(raw)
     }
-    await checkValues(subject, itemKey)
+    const texts = await checkShown(subject, itemKey)
+    await checkValues(subject, itemKey, texts)
     const attachments = await checkAttachments(subject, itemKey, read)
     return { obstacle: null, attachments }
   } catch (error) {
@@ -194,7 +204,7 @@ export async function shareObstacle(
   return (await inspectMove(subject, key, read)).obstacle
 }
 
-/** Passkeys, and sections of another type: places the item view doesn't show. */
+/** Passkeys, sections of another type and linked fields' values: places the item view doesn't show. */
 function checkStructure(subject: MoveSubject) {
   const login = subject.login as { fido2Credentials?: unknown } | null | undefined
   if (Array.isArray(login?.fido2Credentials) && login.fido2Credentials.length > 0) {
@@ -206,27 +216,74 @@ function checkStructure(subject: MoveSubject) {
       throw new Obstacle(`This item holds data of another item type, which this app doesn't show. ${ANOTHER_APP}`)
     }
   }
+  const fields = Array.isArray(subject.fields) ? (subject.fields as { type?: unknown; value?: unknown }[]) : []
+  if (fields.some((field) => field.type === FieldType.Linked && field.value != null)) {
+    throw new Obstacle(`This item has a linked field holding a value, which this app doesn't show. ${ANOTHER_APP}`)
+  }
 }
 
-/** The `checked` values of `movePolicy` (the item key is checked by the caller), decrypted with the item's key. */
-async function checkValues(subject: MoveSubject, itemKey: SymmetricKey) {
+/** C0 control characters other than tab, line feed and carriage return: no one types them, key material has many. */
+function hasControlCharacters(text: string): boolean {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return true
+  }
+  return false
+}
+
+/**
+ * Every `shown` value of the item, decrypted once with the item's key, MAC verified, and decoded as strict UTF-8
+ * text without control characters (other than tab and line breaks). The view decodes for display, so a value that
+ * isn't text (the account's private key, another item's key) would be shown as replacement characters, if at all,
+ * while the move re-encrypts its bytes. Returns the texts by EncString, for `checkValues`.
+ */
+async function checkShown(subject: MoveSubject, itemKey: SymmetricKey): Promise<Map<string, string>> {
+  const values = new Set(encStrings(subject).flatMap(([path, value]) => (movePolicy[path] === "shown" ? [value] : [])))
+  const notText = new Obstacle(
+    `Part of this item isn't text where the item view shows text, so it may hold data you can't see. ${ANOTHER_APP}`
+  )
+  const texts = new Map<string, string>()
+  await Promise.all(
+    [...values].map(async (value) => {
+      let text: string
+      try {
+        text = await decryptString(value, itemKey)
+      } catch (error) {
+        // Not logged: the error says only that the value isn't text.
+        if (error instanceof NotTextError) throw notText
+        throw error
+      }
+      if (hasControlCharacters(text)) throw notText
+      texts.set(value, text)
+    })
+  )
+  return texts
+}
+
+/**
+ * The `checked` values of `movePolicy` (the item key is checked by the caller), and the `shown` ones with a kind (the
+ * authenticator key, yes/no fields), decrypted with the item's key. `texts` holds the shown values already decrypted.
+ */
+async function checkValues(subject: MoveSubject, itemKey: SymmetricKey, texts: ReadonlyMap<string, string>) {
+  const text = async (value: string | null | undefined) =>
+    value ? (texts.get(value) ?? (await decryptString(value, itemKey))) : null
   const login = subject.login as
     | { totp?: string | null; uris?: { uri: string | null; uriChecksum?: string | null }[] | null }
     | null
     | undefined
-  const totp = await decryptOptional(login?.totp, itemKey)
+  const totp = await text(login?.totp)
   if (totp !== null) {
     try {
       parseTotp(totp)
     } catch {
       // The parse error isn't logged: it may quote the value.
       throw new Obstacle(
-        "This item's verification code key isn't one this app can read, so it can't be moved. Correct it first."
+        "This item's authenticator key isn't one this app can read, so it can't be moved. Correct it first."
       )
     }
   }
   for (const entry of Array.isArray(login?.uris) ? login.uris : []) {
-    if ((await decryptUri(entry, itemKey)).integrity === "invalid") {
+    if ((await decryptUri(entry, itemKey, text)).integrity === "invalid") {
       throw new Obstacle(
         `One of this item's websites failed its integrity check, so this app hides it and won't move it. ${ANOTHER_APP}`
       )
@@ -234,11 +291,8 @@ async function checkValues(subject: MoveSubject, itemKey: SymmetricKey) {
   }
   const fields = Array.isArray(subject.fields) ? (subject.fields as { type?: unknown; value?: string | null }[]) : []
   for (const field of fields) {
-    if (field.type === FieldType.Linked && field.value != null) {
-      throw new Obstacle(`This item has a linked field holding a value, which this app doesn't show. ${ANOTHER_APP}`)
-    }
     if (field.type === FieldType.Boolean) {
-      const value = await decryptOptional(field.value, itemKey)
+      const value = await text(field.value)
       if (value !== null && value !== "true" && value !== "false") {
         throw new Obstacle(`This item has a yes/no field holding another value. ${ANOTHER_APP}`)
       }

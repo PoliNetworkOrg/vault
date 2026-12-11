@@ -77,7 +77,10 @@ Mobile basics, for every page:
 │                    │▌┌──┐ PoliMi Webmail       ★   │   ├───────────────────────────────────────────────┤ │
 │ FOLDERS            │ └──┘ 10712345@polimi.it       │   │ Verification code                             │ │
 │ ▭ PoliNetwork   13 │ ┌──┐ Prepaid card             │   │ 165 103   ◔ 25 s                         ⎘    │ │
-│ ▭ Social         6 │ └──┘ Visa, •••• 1111          │   └───────────────────────────────────────────────┘ │
+│ ▭ Social         6 │ └──┘ Visa, •••• 1111          │   ├───────────────────────────────────────────────┤ │
+│                    │                               │   │ Authenticator key                             │ │ the key, masked
+│                    │                               │   │ ••••••••••••                          👁  ⎘   │ │ like the password
+│                    │                               │   └───────────────────────────────────────────────┘ │
 │ ▭ Università     2 │  …                            │   Websites                                          │
 │ ▭ No folder     26 │                               │   ┌───────────────────────────────────────────────┐ │
 │                    │                               │   │ https://www.polimi.it                   ↗  ⎘  │ │
@@ -96,6 +99,9 @@ Mobile basics, for every page:
   the account menu and the palette, and runs on unlock and on focus after 5 minutes.
 - Item pane: the hero header, then cards. Content is **left-aligned** at 32px padding with a 720px max width, so the
   header lines up with the cards and doesn't drift on wide screens.
+- A login's authenticator key has a row of its own under the verification code: masked, with Show and copy, like the
+  password, and hidden with it when the organization hides passwords. Every value a move into an organization hands
+  over is on screen somewhere (AGENTS.md).
 - No-selection placeholder (only when the list has items): centred 15/600 "Select an item" with one muted line
   "↑ ↓ to move through the list · / to search · ⌘K for everything".
 

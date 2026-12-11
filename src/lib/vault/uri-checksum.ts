@@ -25,9 +25,16 @@ export async function sha256Base64(text: string): Promise<string> {
   return bytesToBase64(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8ToBytes(text))))
 }
 
-/** Decrypts a website and checks its checksum, both under `key`: the key that decrypts the item. */
-export async function decryptUri(entry: CipherLoginUri, key: SymmetricKey): Promise<DecryptedUri> {
-  const uri = await decryptOptional(entry.uri, key)
+/**
+ * Decrypts a website and checks its checksum, both under `key`: the key that decrypts the item. `text` decrypts the
+ * website, for a caller that already has it decrypted (`share-guard.ts`).
+ */
+export async function decryptUri(
+  entry: CipherLoginUri,
+  key: SymmetricKey,
+  text: (value: string | null | undefined) => Promise<string | null> = (value) => decryptOptional(value, key)
+): Promise<DecryptedUri> {
+  const uri = await text(entry.uri)
   if (!entry.uriChecksum) return { uri, integrity: "unchecked" }
   let checksum: string
   try {

@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vite-plus/test"
 
 import { type Cipher, CipherType, FieldType } from "@/lib/api/types"
+import { NotTextError } from "@/lib/crypto/enc-string"
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 // The item view, with its rows drawing every value they are given in the clear (the real rows mask secrets until
@@ -33,7 +34,9 @@ const { PasswordHistoryRows } = await import("@/features/vault/history/password-
 const { decryptCipher } = await import("./decrypt")
 const { HISTORY_FILE_NAME, serializeHistoryFile } = await import("./history")
 const { newItemKey } = await import("./item-key")
+const { migrateToItemKey } = await import("./mutations")
 const { decryptPasswordHistory } = await import("./password-history")
+const { responseOnly } = await import("./payload")
 const { buildShareRequest } = await import("./share")
 const { inspectMove, movePolicy, shareObstacle } = await import("./share-guard")
 
@@ -155,13 +158,89 @@ describe("the audit's proofs of concept (A-01)", () => {
         { type: FieldType.Linked, name: encrypt("n", userKey), value: secrets.otherItemWrappedKey, linkedId: 100 },
       ],
     })
-    // The audit's item: all three at once, which the item view rendered as an ordinary login.
+    // The audit's item: all three at once, which the item view rendered as an ordinary login. Its linked field's
+    // value, another item's key, isn't text, so the view now refuses it too (the vault marks the item broken).
     const all = harmless(userKey, { login: passkey.login, identity: ssn.identity, fields: linked.fields })
-    expect((await decryptCipher(all, user)).broken).toBe(false)
+    await expect(decryptCipher(all, user)).rejects.toBeInstanceOf(NotTextError)
+    expect(
+      (await decryptCipher(harmless(userKey, { login: passkey.login, identity: ssn.identity }), user)).broken
+    ).toBe(false)
     expect(await shareObstacle(passkey, user)).toMatch(/passkey/)
     expect(await shareObstacle(ssn, user)).toMatch(/another item type/)
     expect(await shareObstacle(linked, user)).toMatch(/linked field/)
     expect(await shareObstacle(all, user)).not.toBeNull()
+  })
+})
+
+/** What the organization's key holder reads at `path` of a move's request: the new item key opens it. */
+async function handedOver(cipher: Cipher, path: string, keyring: Awaited<ReturnType<typeof keys>>) {
+  const request = await buildShareRequest({
+    cipher,
+    userKey: keyring.user,
+    orgKey: keyring.org,
+    ...options,
+    itemKey: await newItemKey(keyring.org),
+  })
+  const itemKey = decrypt(request.cipher.key, keyring.orgKey)
+  const value = path
+    .split(".")
+    .reduce<unknown>((entry, key) => (entry as Record<string, unknown>)?.[key], request.cipher)
+  return decrypt(value, itemKey)
+}
+
+describe("the review's proofs of concept (B-1, B-2)", () => {
+  it("V1: refuses a move whose masked password holds the account's private key", async () => {
+    const keyring = await keys()
+    const { userKey, user } = keyring
+    const secrets = victimSecrets(userKey)
+    const cipher = harmless(userKey, {
+      login: { username: encrypt("guest", userKey), password: secrets.protectedPrivateKey, totp: null, uris: null },
+    })
+    // The view no longer shows it as replacement characters: the item is marked broken.
+    await expect(decryptCipher(cipher, user)).rejects.toBeInstanceOf(NotTextError)
+    expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/isn't text/)
+    await expect(handedOver(cipher, "login.password", keyring)).rejects.toThrow(/isn't text/)
+  })
+
+  it("V2: refuses a move whose hidden field, notes or password history hold key material", async () => {
+    const keyring = await keys()
+    const { userKey, user } = keyring
+    const secrets = victimSecrets(userKey)
+    const plants = {
+      notes: { notes: encrypt(node.randomBytes(300), userKey) },
+      field: {
+        fields: [
+          { type: FieldType.Hidden, name: encrypt("PIN", userKey), value: secrets.otherItemWrappedKey, linkedId: null },
+        ],
+      },
+      history: {
+        passwordHistory: [{ password: foreign(userKey), lastUsedDate: "2026-01-01T00:00:00.000Z" }],
+      },
+    }
+    for (const plant of Object.values(plants)) {
+      const cipher = harmless(userKey, plant)
+      expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/isn't text/)
+      expect(await migrates(cipher, user)).toBe(false)
+    }
+    await expect(handedOver(harmless(userKey, plants.field), "fields.0.value", keyring)).rejects.toThrow(/isn't text/)
+  })
+
+  it.each([
+    "correct-horse-battery-staple",
+    "JBSWY3DPEHPK3PXP",
+    "otpauth://totp/Bank:alice?secret=JBSWY3DPEHPK3PXP&issuer=Bank",
+  ])("V3: shows the authenticator key %s before a move hands it over", async (secret) => {
+    const keyring = await keys()
+    const { userKey, user } = keyring
+    const cipher = harmless(userKey, {
+      login: { username: encrypt("guest", userKey), password: null, totp: encrypt(secret, userKey), uris: null },
+    })
+    // Another item's passphrase or seed parses as an authenticator key: the user sees it, behind Show, and decides.
+    const view = await rendered(cipher, user)
+    expect(view).toContain("Authenticator key")
+    expect(view).toContain(secret.replaceAll("&", "&amp;"))
+    expect(await shareObstacle(cipher, user, noDownloads)).toBeNull()
+    expect((await handedOver(cipher, "login.totp", keyring)).toString()).toBe(secret)
   })
 })
 
@@ -254,6 +333,33 @@ async function rendered(cipher: Cipher, user: Awaited<ReturnType<typeof keys>>["
 /** A value planted from elsewhere: another item's key, under the same key as the moved item's values. */
 const foreign = (userKey: Buffer) => encrypt(node.randomBytes(64), userKey)
 
+/** The account's private key (PKCS#8 DER, about 1200 bytes), as the server holds it: under the user key. */
+const privateKeyBlob = (userKey: Buffer) => encrypt(node.randomBytes(1200), userKey)
+
+/** A marker the item view must show; an authenticator key must also parse as one, so its marker is base32. */
+function markerFor(path: string): string {
+  const random = node.randomBytes(8)
+  if (path === "login.totp") {
+    return [...random].map((byte) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"[byte % 32]).join("") + "JBSWY3DPEHPK3PXP"
+  }
+  return `marker-${random.toString("hex")}`
+}
+
+/**
+ * The body a migrating edit re-encrypts when the user changed nothing at the planted place: the item as the server
+ * sent it, its bookkeeping left out (`buildCipherRequest` keeps unchanged values as they were).
+ */
+const editBody = (cipher: Cipher) =>
+  Object.fromEntries(Object.entries(cipher).filter(([field]) => !responseOnly.has(field))) as Parameters<
+    typeof migrateToItemKey
+  >[1]
+
+/** Whether an edit of `cipher` would give it a key of its own, re-encrypting every value (`migrateToItemKey`). */
+async function migrates(cipher: Cipher, user: Awaited<ReturnType<typeof keys>>["user"]): Promise<boolean> {
+  const result = await migrateToItemKey(cipher.id, editBody(cipher), cipher.attachments, { owner: user, item: user })
+  return result !== null
+}
+
 describe("the move policy (A-01)", () => {
   const paths = Object.entries(movePolicy)
 
@@ -264,11 +370,38 @@ describe("the move policy (A-01)", () => {
 
   it.each(paths.filter(([, rule]) => rule === "shown"))("shows %s in the item view, and moves it", async (path) => {
     const { userKey, user } = await keys()
-    const marker = `marker-${node.randomBytes(6).toString("hex")}`
+    const marker = markerFor(path)
     const cipher = itemWith(path, encrypt(marker, userKey), userKey)
     expect(await rendered(cipher, user)).toContain(marker)
     expect(await shareObstacle(cipher, user, noDownloads)).toBeNull()
+    expect(await migrates(cipher, user)).toBe(true)
   })
+
+  // B-1: the view decodes text, the move re-encrypts bytes. Key material planted in a shown place would be shown as
+  // replacement characters, if at all, and handed over byte for byte.
+  it.each(
+    paths
+      .filter(([, rule]) => rule === "shown")
+      .flatMap(([path]) => [
+        [path, "another item's key", foreign] as const,
+        [path, "the account's private key", privateKeyBlob] as const,
+      ])
+  )("refuses %s holding %s, for the move and the migrating edit", async (path, _, plant) => {
+    const { userKey, user } = await keys()
+    const cipher = itemWith(path, plant(userKey), userKey)
+    expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/isn't text/)
+    expect(await migrates(cipher, user)).toBe(false)
+  })
+
+  it.each(paths.filter(([, rule]) => rule === "shown"))(
+    "refuses %s holding control characters, for the move and the migrating edit",
+    async (path) => {
+      const { userKey, user } = await keys()
+      const cipher = itemWith(path, encrypt("JBSWY3DP\u0000\u001bEHPK3PXP", userKey), userKey)
+      expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/isn't text/)
+      expect(await migrates(cipher, user)).toBe(false)
+    }
+  )
 
   it.each(paths.filter(([path, rule]) => rule === "shown" && sections[path.split(".")[0]!] !== undefined))(
     "refuses %s on an item of another type, which the view doesn't show",
@@ -276,8 +409,9 @@ describe("the move policy (A-01)", () => {
       const { userKey, user } = await keys()
       const own = sections[path.split(".")[0]!]
       const other = own === CipherType.Login ? CipherType.Card : CipherType.Login
-      const cipher = itemWith(path, foreign(userKey), userKey, other)
-      expect(await rendered(cipher, user)).not.toContain("undefined")
+      // Text: binary in a section the view doesn't show already marks the item broken (`NotTextError`).
+      const cipher = itemWith(path, encrypt("another item's password", userKey), userKey, other)
+      expect(await rendered(cipher, user)).not.toContain("another item's password")
       expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/another item type/)
     }
   )
@@ -424,6 +558,32 @@ describe("attachments on a move (A-01)", () => {
     }
     expect(await shareObstacle(harmless(userKey, { attachments: [attachment] }), user, read)).toMatch(/attachments/)
     expect(read).not.toHaveBeenCalled()
+  })
+})
+
+describe("the authenticator key in the item view", () => {
+  it("is withheld with the password where the organization hides passwords", async () => {
+    const { userKey, user } = await keys()
+    const cipher = harmless(userKey, {
+      login: { username: null, password: encrypt("guest-pass", userKey), totp: encrypt("JBSWY3DPEHPK3PXP", userKey) },
+    })
+    const item = { ...(await decryptCipher(cipher, user)), viewPassword: false }
+    const view = renderToStaticMarkup(
+      createElement(ItemDetail, {
+        item,
+        vault,
+        onEdit: () => undefined,
+        onDeleted: () => undefined,
+        backLabel: "All items",
+        onBack: () => undefined,
+        stacked: false,
+        focusGate: false,
+        onEscape: () => undefined,
+      })
+    )
+    expect(view).toContain("Verification code: hidden by your organization")
+    expect(view).not.toContain("JBSWY3DPEHPK3PXP")
+    expect(view).not.toContain("Authenticator key")
   })
 })
 
