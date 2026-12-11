@@ -37,8 +37,9 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   website reaches the icon service only when its `uriChecksum` is present and verifies under the key that decrypts the
   item (`src/lib/vault/uri-checksum.ts`): the server can't forge one for a value it moved there. A website whose
   checksum is invalid is dropped from the view and the draft; one without a checksum is shown but never sent. Every
-  website this client writes gets a fresh checksum, and an unchanged website keeps its stored entry: never compute a
-  checksum for a value the user didn't type, which would vouch for a moved one.
+  website the user types gets a fresh checksum, and an unchanged website keeps its stored entry: never compute a
+  checksum for a value the user didn't type, which would vouch for a moved one. That holds for a change of key too
+  (moves, migrating edits: see item keys below).
 - **Verify before decrypting.** Type 2 EncStrings are MAC-checked before decryption; unauthenticated type 0 values are
   refused under any key with a MAC key (`src/lib/crypto/enc-string.ts`). Keep the KDF range in `src/lib/crypto/kdf.ts`
   (KDF settings come from the server before sign-in). Every key is 64 bytes, the user key included: a type 0 protected
@@ -77,19 +78,26 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   - **Routing never guesses.** New items default to the organization or collection the user is viewing; elsewhere to
     the personal vault, or, under the personal-ownership policy, to an organization only when exactly one is confirmed
     on this device (`defaultOwner`); otherwise the form asks the user to choose. Never default to `targets[0]`, never
-    fall back to the personal vault when an organization was required. The organization and
-    collections of a write come from the user's explicit choice in the form, or from the stored item, never from
-    decrypted or other untrusted data. Moving an item out of an organization is not supported.
+    fall back to the personal vault when an organization was required. The organization and collections of a write
+    come from the user's explicit choice in the form, or from the stored item, never from decrypted or other
+    untrusted data. Moving an item out of an organization is not supported.
+  - **A move hands over only what the user can see.** `shareObstacle` (`src/lib/vault/share-guard.ts`) runs first in
+    `buildShareRequest`, before any key is unwrapped or value re-encrypted, and refuses an item with an EncString
+    outside the modelled fields (`knownPaths`) or a website hidden for its invalid checksum: a server could plant
+    other items' values there and read them back under the organization's key. Extend `knownPaths` only for fields
+    the item view shows, and keep it covering everything a move re-encrypts (`rekeyItem`; attachments, the history
+    file's included, are re-wrapped explicitly).
 - **Every item gets a key of its own.** New items, items moved into an organization and keyless items on their next
   edit get a 64-byte item key from `crypto.getRandomValues`, wrapped as a type 2 EncString under the owner's key (the
   user key, or the organization key from `orgWriteKey`) by `newItemKey` (`src/lib/vault/item-key.ts`); only 64-byte
   item keys are accepted. Gate: the server's `/api/config` version is 2024.2.0 or later (`itemKeysEnabled`, as the
   Bitwarden clients check it); if it can't be read, write without item keys, never guess. Re-keying an item
-  (`rekeyItem`) re-encrypts the whole encrypted item as the server sent it, computes URI checksums again (Bitwarden
-  clients drop URIs whose checksum doesn't match on items with a key), and re-wraps every attachment in the same
+  (`rekeyItem`) re-encrypts the whole encrypted item as the server sent it and re-wraps every attachment in the same
   request (`attachments2`); an attachment without a key of its own or a value that doesn't open refuses the move into
   an organization, and makes an edit go ahead without migrating. A migrating edit keeps the history order below, with
-  the new history file uploaded under the new item key.
+  the new history file uploaded under the new item key. A change of key never creates a checksum (`vouchedUris`): a
+  website keeps one only if it verified under the old key, one without stays without (no icon), one with an invalid
+  checksum is dropped, and `login.uri` is the first website kept, never the server's copy.
 - **The fingerprint compares, it doesn't decide.** Each organization's key has a phrase (`orgFingerprint`,
   `src/lib/crypto/fingerprint.ts`: HKDF-SHA256 over the key, bound to the organization id, mapped without modulo bias
   onto the EFF large wordlist; the algorithm is versioned and documented in the README). Changing it changes every

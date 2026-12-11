@@ -47,9 +47,12 @@ same model:
   once compared, asked for before the first save to an organization on each device, and the account's own fingerprint
   phrase, as every Bitwarden client shows it: see [Organization key fingerprints](#organization-key-fingerprints).
 - Writes into organizations: create an item in an organization's collections, move a personal item into an
-  organization (every value encrypted again under its key, attachments and version history included), and change an item's collections,
-  as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
-  against a server swapping the organization's key: see [AGENTS.md](AGENTS.md).
+  organization (every value encrypted again under its key, attachments and version history included), and change an
+  item's collections, as far as the account's access allows. The "Remove individual vault" policy is honoured. Every
+  write is guarded against a server swapping the organization's key: see
+  [Organization trust on each device](#organization-trust-on-each-device). A move refuses an item holding encrypted
+  data outside the fields this client shows, or a website hidden for its checksum, since a server could have planted
+  another item's values there to have them handed to the organization.
 - Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server and come back to the item
   that was open, sign out. While the vault is open and the tab visible, the client asks the server every 90 seconds
   whether anything changed: a change syncs the vault (removal from an organization takes its items off the screen),
@@ -118,9 +121,14 @@ encryption, server version 2024.2.0 and later):
   keys and file names, and the version history file. Anything that can't be carried over faithfully (an attachment
   without a key of its own, a value that doesn't open) stops the move with a message instead of losing data.
 - Editing an item without a key gives it one, as current Bitwarden clients do: the edit is built as usual, then the
-  whole item is encrypted again under a new key (URI checksums computed again), its attachments are re-wrapped in the
-  same request, and the new version history file is uploaded under the new key before the edit is sent. An item that
-  can't be carried over faithfully is edited without a key, as before.
+  whole item is encrypted again under a new key, its attachments are re-wrapped in the same request, and the new
+  version history file is uploaded under the new key before the edit is sent. An item that can't be carried over
+  faithfully is edited without a key, as before.
+- A change of key never vouches for a website. A website keeps its checksum only if the checksum verified under the
+  old key; one without a checksum stays without one (shown here, but no icon is fetched for it), and one whose checksum
+  is wrong is dropped, as it is from the view. Otherwise a value the server moved into the website would come out of
+  the change looking verified. Bitwarden's apps hide a website without a checksum on an item with a key: typing the
+  website again in the item form gives it a checksum.
 - The gate is the server's reported version (`/api/config`, 2024.2.0 or later, as the Bitwarden clients check it).
   If it can't be read, items are written without a key of their own, which every server and client still reads.
 
@@ -317,7 +325,9 @@ That holds only when the server can't change the client's code, so the two modes
   and reporting headers (`NEL`, `Report-To`, `Reporting-Endpoints`) are removed; and every proxied answer gets
   `Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`
   and `X-Frame-Options: DENY`, so any HTML the server returns runs with no script, in an opaque origin. The client's
-  own policy adds `worker-src 'none'`. Run it on a host the Vaultwarden administrators don't control, ideally
+  own policy adds `worker-src 'none'`. Dropping `Clear-Site-Data` also keeps the server from wiping this device's
+  [organization trust records](#organization-trust-on-each-device): the client would ask again rather than trust a
+  key, but the pins that would show a swapped key would be gone. Run it on a host the Vaultwarden administrators don't control, ideally
   managed by other people.
 - **Served by Vaultwarden (`WEB_VAULT_FOLDER`): no protection against a malicious server.** The server delivers the
   JavaScript itself and can replace it, so every defence in the client is moot there. Use it only when the server is
