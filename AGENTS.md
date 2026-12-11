@@ -190,7 +190,9 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   changes with a case in `scripts/test-image.mjs` (`pnpm test:image`, run by CI against a hostile upstream). The README says
   which deployment mode this protects. The client's address for Vaultwarden (`X-Real-IP`) comes from `X-Forwarded-For`
   only through the proxies in `TRUSTED_PROXY_CIDRS` (`docker/entrypoint/15-real-ip.sh`, which refuses anything but
-  address ranges): never `set_real_ip_from` for every address, which would let any client pick its rate-limit address.
+  address ranges, and is empty by default: no proxy trusted until a deployment names its ingress's network): never
+  `set_real_ip_from` for every address, which would let any client pick its rate-limit address. `test:image` checks
+  every refused start against a control that runs with the same settings minus the bad value.
 - **No production hostnames.** Never write a real Vaultwarden instance's address in code, docs, tests, commits or
   pull requests. Use `vault.example.org` or the local server from `compose.yaml`.
 

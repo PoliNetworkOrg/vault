@@ -98,14 +98,29 @@ const get = async (path, headers = {}) => {
 }
 
 /**
- * Starts the image detached with `env`: a container that refuses the value has exited (non-zero) within seconds,
- * saying why; one that took it is still serving.
+ * What every start in `assertRefused` gets unless the test says otherwise: an upstream nginx can resolve without the
+ * test network (nothing listens there, and nginx doesn't connect before a request), and an allowed origin. So a
+ * container started this way runs unless the value under test stops it, and a refusal can't come from nginx failing
+ * to resolve the default `vaultwarden` upstream instead.
  */
-async function assertRefused(env, message) {
-  const name = `vault-image-test-${run}-refused-${started.length}`
-  const flags = Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`])
+const startable = { VAULTWARDEN_UPSTREAM: "http://127.0.0.1:1", VAULT_SSO_ORIGIN: "https://vault.example.org" }
+
+/** Starts the image detached, off the test network, with `env` over `startable`; returns its name. */
+function startDetached(env, label) {
+  const name = `vault-image-test-${run}-${label}-${started.length}`
+  const flags = Object.entries({ ...startable, ...env }).flatMap(([key, value]) => ["-e", `${key}=${value}`])
   docker("run", "-d", "--name", name, ...flags, image)
   started.push(name)
+  return name
+}
+
+/**
+ * The container started with `env` exits (non-zero) within seconds, saying `message`; started with `accepted` (the
+ * same settings without the bad value), it keeps running and serves its health check. The second half is the control:
+ * without it, a container that exits for any other reason would pass.
+ */
+async function assertRefused(env, message, accepted) {
+  const name = startDetached(env, "refused")
   let state = ""
   for (let attempt = 0; attempt < 50 && !state.startsWith("exited"); attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 200))
@@ -114,6 +129,28 @@ async function assertRefused(env, message) {
   assert.match(state, /^exited [1-9]/, `the container is ${state}`)
   const logs = spawnSync("docker", ["logs", name], { encoding: "utf8" })
   assert.match(logs.stdout + logs.stderr, message)
+  stop(name)
+  await assertRuns(accepted)
+}
+
+/** The container started with `env` runs and answers its health check, and is still running a moment later. */
+async function assertRuns(env) {
+  const name = startDetached(env, "accepted")
+  let healthy = false
+  for (let attempt = 0; attempt < 50 && !healthy; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    healthy =
+      spawnSync("docker", ["exec", name, "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]).status === 0
+  }
+  const logs = () => {
+    const output = spawnSync("docker", ["logs", name], { encoding: "utf8" })
+    return output.stdout + output.stderr
+  }
+  assert.ok(healthy, `the control with ${JSON.stringify(env)} didn't serve:\n${logs()}`)
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  const state = docker("inspect", "-f", "{{.State.Status}}", name)
+  assert.equal(state, "running", `the control with ${JSON.stringify(env)} is ${state}:\n${logs()}`)
+  stop(name)
 }
 
 let failures = 0
@@ -254,13 +291,25 @@ try {
   })
 
   console.log("The client's address for Vaultwarden (A-09)")
-  // This test reaches the image through Docker's port publishing, from a private address: a trusted proxy by default.
+  // This test reaches the image through Docker's port publishing, from a private address.
   const echo = async (headers) => (await get("/api/echo", headers)).json().headers
   const direct = (await echo({}))["x-real-ip"]
   await check(`without X-Forwarded-For, the connecting address (${direct})`, async () => {
     assert.match(direct, /^[0-9a-f.:]+$/)
     assert.equal((await echo({}))["x-forwarded-for"], direct)
   })
+  await check(
+    "by default no proxy is trusted: X-Forwarded-For can't choose the address, even from a private one",
+    async () => {
+      const headers = await echo({ "X-Forwarded-For": "203.0.113.7" })
+      assert.equal(headers["x-real-ip"], direct)
+      assert.equal(headers["x-forwarded-for"], `203.0.113.7, ${direct}`)
+    }
+  )
+  stop(proxy)
+
+  // The private ranges, as a deployment would name its ingress's network.
+  const trusting = await start({ TRUSTED_PROXY_CIDRS: "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7" })
   await check("through a trusted proxy, the client's address from X-Forwarded-For", async () => {
     const headers = await echo({ "X-Forwarded-For": "203.0.113.7" })
     assert.equal(headers["x-real-ip"], "203.0.113.7")
@@ -273,7 +322,7 @@ try {
   await check("CF-Connecting-IP passes unchanged", async () => {
     assert.equal((await echo({ "CF-Connecting-IP": "198.51.100.9" }))["cf-connecting-ip"], "198.51.100.9")
   })
-  stop(proxy)
+  stop(trusting)
 
   const strict = await start({ TRUSTED_PROXY_CIDRS: "192.0.2.0/24" })
   await check("from a proxy outside TRUSTED_PROXY_CIDRS, X-Forwarded-For can't choose the address", async () => {
@@ -284,11 +333,15 @@ try {
   stop(strict)
 
   await check("a TRUSTED_PROXY_CIDRS that isn't a list of ranges stops the container", async () => {
-    await assertRefused({ TRUSTED_PROXY_CIDRS: "10.0.0.0/8;include /etc/passwd" }, /not an address range/)
+    await assertRefused({ TRUSTED_PROXY_CIDRS: "10.0.0.0/8;include /etc/passwd" }, /not an address range/, {
+      TRUSTED_PROXY_CIDRS: "10.0.0.0/8",
+    })
   })
   for (const range of ["0.0.0.0/0", "::/0", "10.0.0.0/00"]) {
     await check(`a TRUSTED_PROXY_CIDRS trusting every address (${range}) stops the container`, async () => {
-      await assertRefused({ TRUSTED_PROXY_CIDRS: `10.0.0.0/8 ${range}` }, /trusts every address/)
+      await assertRefused({ TRUSTED_PROXY_CIDRS: `10.0.0.0/8 ${range}` }, /trusts every address/, {
+        TRUSTED_PROXY_CIDRS: "10.0.0.0/8",
+      })
     })
   }
 
@@ -307,8 +360,14 @@ try {
   const ssoOnly = docker("run", "--rm", "--entrypoint", "cat", image, "/etc/vault/sso-only") === "true"
   if (ssoOnly) {
     await check("single sign-on only: without VAULT_SSO_ORIGIN, the container doesn't start", async () => {
-      await assertRefused({}, /VAULT_SSO_ORIGIN is required/)
-      await assertRefused({ VAULT_SSO_ORIGIN_UNRESTRICTED: "yes" }, /VAULT_SSO_ORIGIN is required/)
+      await assertRefused({ VAULT_SSO_ORIGIN: "" }, /VAULT_SSO_ORIGIN is required/, {
+        VAULT_SSO_ORIGIN: "https://vault.example.org",
+      })
+      await assertRefused(
+        { VAULT_SSO_ORIGIN: "", VAULT_SSO_ORIGIN_UNRESTRICTED: "yes" },
+        /VAULT_SSO_ORIGIN is required/,
+        { VAULT_SSO_ORIGIN: "", VAULT_SSO_ORIGIN_UNRESTRICTED: "true" }
+      )
     })
   }
   const unset = await start({ VAULT_SSO_ORIGIN: "", VAULT_SSO_ORIGIN_UNRESTRICTED: ssoOnly ? "true" : "" })
@@ -334,7 +393,9 @@ try {
     ["javascript:alert(1)", "another scheme"],
   ]) {
     await check(`a VAULT_SSO_ORIGIN with ${why} stops the container`, async () => {
-      await assertRefused({ VAULT_SSO_ORIGIN: value }, /not an origin/)
+      await assertRefused({ VAULT_SSO_ORIGIN: value }, /not an origin/, {
+        VAULT_SSO_ORIGIN: "https://vault.example.org",
+      })
     })
   }
 } finally {

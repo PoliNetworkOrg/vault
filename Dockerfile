@@ -20,9 +20,9 @@ RUN mkdir -p /build-info && printf '%s\n' "${VITE_SSO_ONLY}" > /build-info/sso-o
 FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS runner
 # Where the Vaultwarden server answers, without a trailing slash.
 ENV VAULTWARDEN_UPSTREAM=http://vaultwarden:80
-# The proxies whose X-Forwarded-For is believed (the ingress), so Vaultwarden sees each client's own address: the
-# private ranges by default. Set it to the ingress's network (or empty, to trust none). See the README.
-ENV TRUSTED_PROXY_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7"
+# The proxies whose X-Forwarded-For is believed (the ingress), so Vaultwarden sees each client's own address. Empty
+# by default: no proxy is trusted until a deployment names its ingress's network. See the README.
+ENV TRUSTED_PROXY_CIDRS=""
 COPY --chmod=755 docker/entrypoint/15-real-ip.sh /docker-entrypoint.d/15-real-ip.sh
 # The only origin single sign-on may start at, Vaultwarden's DOMAIN (e.g. https://vault.example.org). Set at run time,
 # so no deployment's address is in the image. A single sign-on only build refuses to start without it, unless

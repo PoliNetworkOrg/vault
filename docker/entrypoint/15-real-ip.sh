@@ -2,10 +2,11 @@
 # Runs at container start, before the nginx image's envsubst (20-…). Writes /etc/nginx/conf.d/real-ip.conf: the
 # client's address for Vaultwarden comes from X-Forwarded-For, but only through proxies in TRUSTED_PROXY_CIDRS (the
 # ingress), so a client can't choose the address its login attempts are counted under. Separate ranges with spaces
-# or commas; an empty value trusts no proxy (Vaultwarden then sees the ingress's address).
+# or commas. Empty or unset, the default, trusts no proxy (Vaultwarden then sees the ingress's address): a deployment
+# names its ingress's network, never a whole private range any peer on the network could connect from.
 set -eu
 
-ranges=$(printf '%s' "${TRUSTED_PROXY_CIDRS-10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7}" | tr ',' ' ')
+ranges=$(printf '%s' "${TRUSTED_PROXY_CIDRS-}" | tr ',' ' ')
 out=/etc/nginx/conf.d/real-ip.conf
 
 config="# Generated at start from TRUSTED_PROXY_CIDRS (docker/entrypoint/15-real-ip.sh)."
