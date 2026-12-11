@@ -98,6 +98,16 @@ server {
         proxy_request_buffering off;
     }
 
+    # The client's run-time settings (src/lib/runtime-config.ts), written at start from the container's environment
+    # (docker/entrypoint/16-client-config.sh). Served here, never by the server: an exact match, outside the proxied
+    # paths.
+    location = /client-config.json {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+        default_type application/json;
+        alias /etc/nginx/client-config.json;
+    }
+
     # Hashed file names: safe to cache forever.
     location /assets/ {
         include /etc/nginx/snippets/security-headers.conf;

@@ -421,6 +421,15 @@ When the client is served from another host than `DOMAIN` (with `/api`, `/identi
 The `state` is checked against the one stored for the tab before the code is exchanged, flows expire after 10 minutes,
 and the PKCE verifier and state are deleted from sessionStorage as soon as the answer arrives.
 
+**Hold single sign-on to your server's address.** The address in `/api/config` comes from the server, so a tampered
+one could start the sign-in on a page of its own. Set `VAULT_SSO_ORIGIN` on the image to `DOMAIN`'s origin (for
+example `-e VAULT_SSO_ORIGIN=https://vault.example.org`): the container writes it to `/client-config.json`, which nginx
+serves itself (never proxied, so the server can't answer for it), and the client then refuses to start single sign-on
+anywhere else. It is set when the container starts, not in the build, so no deployment's address is in this
+repository or the public image. A value that isn't a bare `http(s)://host[:port]` stops the container. Unset, or
+without the file (development, a build served by Vaultwarden itself), the client goes where the server says; a file
+that exists but can't be read stops single sign-on rather than dropping the restriction.
+
 ## Project layout
 
 ```

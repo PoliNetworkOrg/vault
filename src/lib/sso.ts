@@ -15,6 +15,7 @@
  * host's `/sso-connector.html` with the same query, but only for states ending in `SSO_STATE_SUFFIX`. Keep it as is.
  */
 import { type Bytes, utf8ToBytes } from "@/lib/crypto/encoding"
+import { UserFacingError } from "@/lib/user-error"
 
 /** Marks this client's states, so a reverse proxy in front of Vaultwarden can send the callback back to its host. */
 export const SSO_STATE_SUFFIX = "_pnvault"
@@ -121,9 +122,28 @@ export function ssoRedirectUri(vaultUrl: string): string {
   return `${vaultUrl.replace(/\/+$/, "")}/sso-connector.html`
 }
 
-export function authorizeUrl(identityUrl: string, vaultUrl: string, flow: SsoFlow, challenge: string): string {
+/** The server named another address than the one this deployment allows for single sign-on (`runtime-config.ts`). */
+export class SsoOriginError extends UserFacingError {
+  constructor() {
+    super("The server sent single sign-on to an address this client isn't set up for. Nothing was sent; tell an admin.")
+    this.name = "SsoOriginError"
+  }
+}
+
+/**
+ * The authorize URL on the server's identity origin. With `allowedOrigin` (the deployment's `ssoOrigin`), any other
+ * origin is refused before the tab goes anywhere: a server can't send the sign-in to a page of its choosing.
+ */
+export function authorizeUrl(
+  identityUrl: string,
+  vaultUrl: string,
+  flow: SsoFlow,
+  challenge: string,
+  allowedOrigin: string | null = null
+): string {
   const url = new URL(`${identityUrl.replace(/\/+$/, "")}/connect/authorize`)
   if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("The server's address isn't a web address")
+  if (allowedOrigin !== null && url.origin !== allowedOrigin) throw new SsoOriginError()
   url.search = new URLSearchParams({
     client_id: "web",
     redirect_uri: ssoRedirectUri(vaultUrl),

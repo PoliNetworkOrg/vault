@@ -18,6 +18,7 @@ import { DecryptionError, PrivateKey, decryptBytes } from "@/lib/crypto/enc-stri
 import { type Bytes, base64ToBytes, bytesToUtf8 } from "@/lib/crypto/encoding"
 import { type KdfConfig, KdfType, deriveMasterKey, hashMasterKey } from "@/lib/crypto/kdf"
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
+import { runtimeConfig } from "@/lib/runtime-config"
 import {
   type SsoCallback,
   authorizeUrl,
@@ -273,9 +274,10 @@ export async function completeSignIn(attempt: SignInAttempt, twoFactor?: TwoFact
  * promise never resolves when the navigation starts.
  */
 export async function beginSso(): Promise<never> {
-  const environment = await serverEnvironment()
+  const [environment, config] = await Promise.all([serverEnvironment(), runtimeConfig()])
   const flow = createSsoFlow()
-  const url = authorizeUrl(environment.identity, environment.vault, flow, await codeChallenge(flow.codeVerifier))
+  const challenge = await codeChallenge(flow.codeVerifier)
+  const url = authorizeUrl(environment.identity, environment.vault, flow, challenge, config.ssoOrigin)
   saveSsoFlow(flow)
   window.location.assign(url)
   return new Promise<never>(() => {})

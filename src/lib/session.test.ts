@@ -14,6 +14,8 @@ vi.mock("@/lib/api/client", async (original) => ({
 }))
 
 const session = await import("./session")
+const { RUNTIME_CONFIG_PATH, resetRuntimeConfig } = await import("./runtime-config")
+const { SsoOriginError } = await import("./sso")
 const { checkAccountId } = await import("./vault/account-trust")
 
 /** An access token as Vaultwarden issues it; only its claims are read. */
@@ -54,4 +56,54 @@ describe("the account's user id on this device (A-02)", () => {
     expect(await checkAccountId(session.getKeys().pinKey, SUB)).toEqual({ status: "pinned", origin: "set-password" })
     expect(await checkAccountId(session.getKeys().pinKey, "chosen-by-the-server")).toEqual({ status: "changed" })
   }, 30_000)
+})
+
+describe("single sign-on's starting address (A-10)", () => {
+  const navigated: string[] = []
+  const stored = new Map<string, string>()
+
+  function deployment(config: object | null, identity: string) {
+    resetRuntimeConfig()
+    answer = (path) =>
+      path === "/api/config" ? { environment: { vault: "https://vault.example.org", identity } } : ({} as unknown)
+    vi.stubGlobal("fetch", async (input: string) =>
+      input === RUNTIME_CONFIG_PATH && config
+        ? new Response(JSON.stringify(config), { headers: { "Content-Type": "application/json" } })
+        : new Response("", { status: 404 })
+    )
+    vi.stubGlobal("window", { location: { assign: (url: string) => navigated.push(url) } })
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    })
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    navigated.length = 0
+    stored.clear()
+    answer = () => ({})
+  })
+
+  it("refuses an identity address other than the deployment's, before going anywhere", async () => {
+    deployment({ ssoOrigin: "https://vault.example.org" }, "https://evil.example/identity")
+    await expect(session.beginSso()).rejects.toBeInstanceOf(SsoOriginError)
+    expect(navigated).toEqual([])
+    expect(stored.size).toBe(0)
+  })
+
+  it("goes to the deployment's own address", async () => {
+    deployment({ ssoOrigin: "https://vault.example.org" }, "https://vault.example.org/identity")
+    void session.beginSso()
+    await vi.waitFor(() => expect(navigated).toHaveLength(1))
+    expect(navigated[0]).toMatch(/^https:\/\/vault\.example\.org\/identity\/connect\/authorize\?/)
+  })
+
+  it("goes where the server says when the deployment sets no address", async () => {
+    deployment(null, "https://sso.example.org/identity")
+    void session.beginSso()
+    await vi.waitFor(() => expect(navigated).toHaveLength(1))
+    expect(navigated[0]).toMatch(/^https:\/\/sso\.example\.org\//)
+  })
 })

@@ -94,6 +94,25 @@ const get = async (path, headers = {}) => {
   return { status: response.status, headers: response.headers, body, json: () => JSON.parse(body) }
 }
 
+/**
+ * Starts the image detached with `env`: a container that refuses the value has exited (non-zero) within seconds,
+ * saying why; one that took it is still serving.
+ */
+async function assertRefused(env, message) {
+  const name = `vault-image-test-${run}-refused-${started.length}`
+  const flags = Object.entries(env).flatMap(([key, value]) => ["-e", `${key}=${value}`])
+  docker("run", "-d", "--name", name, ...flags, image)
+  started.push(name)
+  let state = ""
+  for (let attempt = 0; attempt < 50 && !state.startsWith("exited"); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    state = docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name)
+  }
+  assert.match(state, /^exited [1-9]/, `the container is ${state}`)
+  const logs = spawnSync("docker", ["logs", name], { encoding: "utf8" })
+  assert.match(logs.stdout + logs.stderr, message)
+}
+
 let failures = 0
 async function check(name, test) {
   try {
@@ -233,20 +252,44 @@ try {
   stop(strict)
 
   await check("a TRUSTED_PROXY_CIDRS that isn't a list of ranges stops the container", async () => {
-    // Started detached: a container that refuses the value has exited (non-zero) within seconds; one that took it is
-    // still serving.
-    const name = `vault-image-test-${run}-bad`
-    docker("run", "-d", "--name", name, "-e", "TRUSTED_PROXY_CIDRS=10.0.0.0/8;include /etc/passwd", image)
-    started.push(name)
-    let state = ""
-    for (let attempt = 0; attempt < 50 && !state.startsWith("exited"); attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      state = docker("inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name)
-    }
-    assert.match(state, /^exited [1-9]/, `the container is ${state}`)
-    const logs = spawnSync("docker", ["logs", name], { encoding: "utf8" })
-    assert.match(logs.stdout + logs.stderr, /not an address range/)
+    await assertRefused({ TRUSTED_PROXY_CIDRS: "10.0.0.0/8;include /etc/passwd" }, /not an address range/)
   })
+
+  console.log("The client's run-time settings (A-10)")
+  const config = async () => {
+    const response = await get("/client-config.json")
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get("content-type"), "application/json")
+    assert.equal(response.headers.get("cache-control"), "no-store")
+    assert.match(response.headers.get("content-security-policy") ?? "", /script-src /)
+    // nginx's own file: the upstream echoes every request it gets, and would answer with the request.
+    assert.equal(response.json().headers, undefined)
+    return response.json()
+  }
+  const unset = await start()
+  await check("without VAULT_SSO_ORIGIN, no restriction", async () => assert.deepEqual(await config(), {}))
+  stop(unset)
+  const restricted = await start({ VAULT_SSO_ORIGIN: "https://vault.example.org/" })
+  await check("with VAULT_SSO_ORIGIN, the origin single sign-on is held to", async () =>
+    assert.deepEqual(await config(), { ssoOrigin: "https://vault.example.org" })
+  )
+  await check("the server can't answer for it, whatever the path's spelling", async () => {
+    for (const path of ["/client-config.json?x=1", "/api/../client-config.json", "//client-config.json"]) {
+      const response = await get(path)
+      assert.equal(response.json().ssoOrigin, "https://vault.example.org", path)
+    }
+  })
+  stop(restricted)
+
+  for (const [value, why] of [
+    ['https://vault.example.org","ssoOrigin":"https://evil.example', "a quote"],
+    ["https://vault.example.org/path", "a path"],
+    ["javascript:alert(1)", "another scheme"],
+  ]) {
+    await check(`a VAULT_SSO_ORIGIN with ${why} stops the container`, async () => {
+      await assertRefused({ VAULT_SSO_ORIGIN: value }, /not an origin/)
+    })
+  }
 } finally {
   for (const name of [...started].reverse()) docker("rm", "-f", name)
   try {

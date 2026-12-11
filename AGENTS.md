@@ -18,6 +18,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   Check the returned `state` against the tab's flow before exchanging a code, keep the state suffix `_pnvault` (a
   reverse proxy matches it, see the README), and keep codes out of the router and the history (`captureSsoCallback`).
   Never enroll in an organization's account recovery: that encrypts the user key to a key the server provides.
+  With a deployment's `ssoOrigin` (`/client-config.json`, `src/lib/runtime-config.ts`, written at container start from
+  `VAULT_SSO_ORIGIN` and served by nginx, never proxied), `authorizeUrl` refuses any other identity origin; a file that
+  exists but can't be read refuses single sign-on. Run-time settings only ever restrict: build-time protections
+  (`VITE_SSO_ONLY`, `VITE_REQUIRE_ITEM_KEYS`) are never turned off from there.
   A build with `VITE_SSO_ONLY=true` (`src/lib/build-config.ts`, the published image's default) has no master password
   sign-in and no email code with a password hash: decide it at build time, never from a server answer, and keep
   `startSignIn` and `sendEmailLoginCode` refusing it too.
