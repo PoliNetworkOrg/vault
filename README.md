@@ -22,6 +22,9 @@ same model:
 
 - Sign in with the master password (PBKDF2 or Argon2id accounts), with two-step login through an authenticator app,
   email or YubiKey OTP.
+- Single sign-on through the server's OpenID Connect provider (Vaultwarden's `SSO_ENABLED`, including `SSO_ONLY`),
+  then unlock with the master password, which single sign-on doesn't replace. Accounts created by single sign-on
+  choose their master password on first sign-in; organization invitations are accepted along the way.
 - Browse and search the vault: logins, cards, identities, secure notes and SSH keys, filtered by organization, nested
   collection, My vault, type, folder, favorites or trash. Organizations and their collections come first; with one
   organization the vault opens on it, and each device remembers the last place. Search covers the current place and
@@ -35,7 +38,7 @@ same model:
 - A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts.
 - Items from organizations, including items with their own cipher key.
 - Writes into organizations: create an item in an organization's collections, move a personal item into an
-  organization (every value encrypted again under its key, attachments included), and change an item's collections,
+  organization (every value encrypted again under its key, attachments and version history included), and change an item's collections,
   as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
   against a server swapping the organization's key: see [AGENTS.md](AGENTS.md).
 - Lock (manual, on reload and after 15 minutes idle), unlock without contacting the server and come back to the item
@@ -46,12 +49,35 @@ same model:
   the organization allows it; read-only items say so.
 - A password generator (12 to 128 characters, chosen character sets, no ambiguous characters on request) and a
   strength meter, both in the browser.
-- Move items to the trash, restore them, and delete them permanently after a confirmation.
+- Deleting is trash-first: an item moves to the trash with an Undo in the toast, comes back from the trash in one click,
+  and is deleted forever only from the trash, after a confirmation. The trash shows how long each item has been there.
+- Password history in the item (masked, revealed on request, with the date each value was replaced), with Restore.
+- Version history for items edited in this client: who changed an item and when, a comparison of any earlier version
+  with the current one (hidden values stay masked until revealed), and restoring a whole version or a single field.
+  Every save shows an Undo in its toast. For organization items, the server's own event log is shown when the account
+  may read it.
 - Desktop, tablet and phone layouts; light, dark and system themes; reduced motion honoured.
 
 Items are encrypted in the browser before they are sent. An edit re-encrypts only what changed and keeps everything the
 client doesn't show (passkeys, password history, URI match settings, attachments…), and a stale edit is refused rather
 than overwriting a newer change.
+
+## Recovery
+
+What this client can bring back, and what it can't:
+
+- **The trash.** Deleting an item moves it to the trash, where it stays until someone deletes it forever (or the server
+  empties the trash, if `TRASH_AUTO_DELETE_DAYS` is set). Restoring it brings back everything, attachments included.
+- **Password history.** The server keeps the last 5 passwords and hidden custom field values of every item, whichever
+  app changed them. Restoring one is an edit, so the value it replaces joins the history.
+- **Versions.** Before each edit, this client saves the item as it was into an encrypted attachment on the item,
+  `version-history.pnvault.json`, encrypted like any Bitwarden attachment and readable by everyone who can read the item.
+  It keeps up to 30 versions, drops those older than 180 days, and always keeps the 5 most recent. Changes made in other
+  apps (the stock web vault, the browser extension, the mobile apps) aren't recorded, and the author of a version is
+  whoever the editing client says it is. Restoring a version is itself an edit, so it can be undone too. An item
+  moved into an organization keeps its versions.
+- **Items deleted forever** are erased from the server with their attachments, history included. Only a backup of the
+  server's database (and its attachments folder) can bring them back.
 
 ## Development
 
@@ -70,7 +96,7 @@ Open http://localhost:5173 and sign in as `tester@example.org` with the password
 After `pnpm seed:org`, `member@example.org` (same password) sees the organization as a plain member: read-only Board,
 hidden passwords in Treasury, writable Social and Events, and the "Remove individual vault" policy.
 
-The dev server proxies `/api`, `/identity`, `/icons` and `/notifications` to `VAULT_PROXY_TARGET`, so the client
+The dev server proxies `/api`, `/identity`, `/icons`, `/notifications` and `/attachments` to `VAULT_PROXY_TARGET`, so the client
 talks to the server as if it were served by it. Point it at another server only with an account you can afford to
 test with.
 
@@ -83,9 +109,58 @@ test with.
 | `pnpm test`             | Unit tests (crypto against Node's implementation, decryption, edits)    |
 | `pnpm test:integration` | Against the local, seeded Vaultwarden: personal and organization writes |
 
+### Single sign-on
+
+`compose.yaml` has a second, SSO-only Vaultwarden under the `sso` profile, with a mock OpenID Connect provider
+([mock-oauth2-server](https://github.com/navikt/mock-oauth2-server)), an email catcher and an nginx imitating the
+production ingress (`dev/sso/proxy.conf.template`):
+
+```sh
+pnpm build             # Vaultwarden serves dist/ (WEB_VAULT_FOLDER), as in production
+docker compose --profile sso up -d sso-idp sso-mail sso-vaultwarden sso-proxy
+```
+
+| Address               | What                                                                 |
+| --------------------- | -------------------------------------------------------------------- |
+| http://127.0.0.1:8106 | Vaultwarden (`DOMAIN`) serving the client, single sign-on only       |
+| http://127.0.0.1:8107 | Identity provider: any user name; put the email in the claims, below |
+| http://127.0.0.1:8111 | Email sent by the server (invitations, new devices)                  |
+
+At the provider's form, enter a user name and claims such as `{"email": "alice@example.org", "email_verified": true}`.
+The first sign-in creates the account and asks for a master password. `SSO_ONLY=false`, `SSO_SIGNUPS_ALLOWED=false` or
+`SSO_AUTH_ONLY_NOT_SESSION=false` in the environment of `docker compose up` change those settings.
+
+To try a client on another host than `DOMAIN`, as a deployment behind a separate host would run it, serve it with
+the dev server pointed at the SSO Vaultwarden and turn on the bounce rule:
+
+```sh
+SSO_BOUNCE_ORIGIN=http://localhost:8112 docker compose --profile sso up -d sso-proxy
+VAULT_PROXY_TARGET=http://127.0.0.1:8106 PORT=8112 pnpm dev   # then open http://localhost:8112
+```
+
+`VAULT_TEST_SSO_SERVER=http://127.0.0.1:8106 pnpm test src/lib/integration.test.ts` runs the single sign-on
+integration tests, filling the provider's form over HTTP.
+
 ## Deployment
 
-Build, then let Vaultwarden serve the output instead of its bundled web vault:
+There are two ways to run the client in front of a Vaultwarden server.
+
+**Docker image.** Every push to `main` publishes `ghcr.io/polinetworkorg/vault:latest` (amd64 and arm64). The image is
+nginx serving the build on port 8080 and proxying `/api`, `/identity`, `/icons`, `/notifications` and `/attachments` to the
+server set in
+`VAULTWARDEN_UPSTREAM` (default `http://vaultwarden:80`), so the client stays same-origin. The admin panel is not
+proxied. `/healthz` answers for probes. This lets the client run on its own hostname next to the stock web vault, on
+the same server and data:
+
+```sh
+docker run -p 8080:8080 -e VAULTWARDEN_UPSTREAM=http://vaultwarden:80 ghcr.io/polinetworkorg/vault:latest
+# or, against the development server: docker compose --profile web up -d --build  →  http://127.0.0.1:8180
+```
+
+Single sign-on on a hostname other than the server's `DOMAIN` needs one extra rule at the proxy in front of `DOMAIN`;
+see [Single sign-on](#single-sign-on).
+
+**Served by Vaultwarden.** Build, then let Vaultwarden serve the output instead of its bundled web vault:
 
 ```sh
 pnpm build
@@ -94,9 +169,31 @@ WEB_VAULT_ENABLED=true
 WEB_VAULT_FOLDER=/path/to/dist
 ```
 
-With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the mount point. The admin panel
-(`/admin`) and the API are unaffected. The build respects Vaultwarden's Content Security Policy: no inline scripts, no
-`eval`, fonts bundled.
+With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the mount point. The build is also in the
+image at `/usr/share/nginx/html`. The admin panel (`/admin`) and the API are unaffected.
+
+Either way the build respects Vaultwarden's Content Security Policy: no inline scripts, no `eval`, fonts bundled. The
+image sends a stricter subset of that policy, so a build that works there works under Vaultwarden too.
+
+### Single sign-on
+
+Nothing to configure in the client: it asks the server whether single sign-on is on (`/identity/sso/prevalidate`)
+and whether it is the only way in, and finds the server's canonical address (`DOMAIN`) in `/api/config`. Sign-in
+starts with a full-page navigation to `{DOMAIN}/identity/connect/authorize` (Vaultwarden binds the flow to a cookie on
+that origin) and Vaultwarden always ends it at `{DOMAIN}/sso-connector.html`, which `public/sso-connector.html` hands
+to the app.
+
+When the client is served from another host than `DOMAIN` (with `/api`, `/identity`, `/icons`, `/notifications` and
+`/attachments` proxied to the same Vaultwarden), the ingress of `DOMAIN` must send the end of the flow back to it:
+
+- requests to `{DOMAIN}/sso-connector.html` whose `state` parameter matches `_pnvault$` are redirected to
+  `https://<client host>/sso-connector.html` with the same query. This client's states are 256 random bits in
+  base64url followed by `_pnvault`; the stock web vault's states never end that way, so its sign-ins are untouched.
+- With that rule in place, a copy of this client served by Vaultwarden on `DOMAIN` itself would have its sign-ins
+  sent to the other host and refused there (the flow belongs to the tab that started it). Run one or the other.
+
+The `state` is checked against the one stored for the tab before the code is exchanged, flows expire after 10 minutes,
+and the PKCE verifier and state are deleted from sessionStorage as soon as the answer arrives.
 
 ## Project layout
 
@@ -104,9 +201,11 @@ With Docker, mount `dist/` into the container and set `WEB_VAULT_FOLDER` to the 
 src/
   lib/crypto/    KDF, EncString, RSA and TOTP on Web Crypto
   lib/api/       Bitwarden client API calls and response types
-  lib/session.ts sign-in, tokens, lock and unlock; keys stay in memory
-  lib/vault/     decrypting a sync into view models, filters and search; drafts, edit payloads and writes
-  routes/        TanStack Router file routes: /login, /lock, /vault, /settings
+  lib/session.ts sign-in (password and single sign-on), tokens, lock and unlock; keys stay in memory
+  lib/sso.ts     single sign-on state, PKCE and the callback; lib/invite.ts organization invitation links
+  lib/vault/     decrypting a sync into view models, filters and search; drafts, edit payloads and writes;
+                 password and version history
+  routes/        TanStack Router file routes: /login, /sso, /lock, /vault, /settings
   features/      pages: auth (sign-in, unlock), vault (list, item, item form, palette) and settings
   components/ui/ shared primitives
 ```

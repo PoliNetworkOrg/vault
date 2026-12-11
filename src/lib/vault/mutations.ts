@@ -2,13 +2,18 @@ import type { QueryClient } from "@tanstack/react-query"
 
 import { ApiError } from "@/lib/api/client"
 import type { Cipher } from "@/lib/api/types"
-import { authedFetch, getKeys } from "@/lib/session"
+import { authedFetch, getEmail, getKeys } from "@/lib/session"
 
 import { type Vault, type VaultItem, cipherKey, collator, decryptCipher, ownerKey } from "./decrypt"
 import type { ItemDraft } from "./draft"
+import type { PendingHistory } from "./history-store"
 import { orgWriteKey } from "./org-guard"
 import { buildCipherRequest } from "./payload"
 import { vaultQuery } from "./query"
+import { type ItemSnapshot, sameSnapshot, snapshotFromDraft } from "./snapshot"
+
+/** The history code (parsing, attachments) loads with the first edit, not with the vault. */
+const historyStore = () => import("./history-store")
 
 /** The item changed on the server since it was loaded; saving would overwrite someone else's change. */
 export class ConflictError extends Error {
@@ -26,11 +31,20 @@ const jsonBody = (body: unknown): RequestInit => ({
 
 /**
  * The key that encrypts an existing item's values, resolved from its encrypted form at the moment of writing. An
- * organization's key only through the guardrail (`org-guard.ts`), so a changed or unconfirmed key writes nothing.
+ * organization's key only through the guardrail (`org-guard.ts`), so a changed or unconfirmed key writes nothing:
+ * neither the edit nor its version history file, nor a restore or an Undo, which are edits too.
  */
-async function keyFor(cipher: Cipher, vault: Vault) {
+export async function keyFor(cipher: Cipher, vault: Vault) {
   const owner = cipher.organizationId ? await orgWriteKey(vault, cipher.organizationId) : getKeys().userKey
   return cipherKey(cipher, owner)
+}
+
+/**
+ * The key that decrypts an existing item, for reading only (its history, for one). Never encrypt with it: an
+ * organization's key here has not been through the guardrail.
+ */
+export async function readKeyFor(cipher: Cipher, vault: Vault) {
+  return cipherKey(cipher, await ownerKey(cipher, vault, getKeys()))
 }
 
 /** Creates a personal item. New items are encrypted with the user key (see the PR on cipher key encryption). */
@@ -45,31 +59,94 @@ export async function createItem(draft: ItemDraft, vault: Vault): Promise<Cipher
   return authedFetch<Cipher>("/api/ciphers", { method: "POST", ...jsonBody(body) })
 }
 
+export interface SavedEdit {
+  /** The item as the server has it after the edit. */
+  cipher: Cipher
+  /** The item's values before the edit, for Undo; null when the edit changed nothing a version records (a favorite). */
+  before: ItemSnapshot | null
+  /** Whether the state before the edit went into the item's version history. */
+  history: "saved" | "unchanged" | "failed"
+}
+
 /**
- * Saves an edit. Vaultwarden rejects a stale `lastKnownRevisionDate` only when it is more than a second behind, so
- * the item's current revision is checked exactly first; the server's own check still covers the moment in between.
+ * Saves an edit, with the item's previous state in its version history. The order is what keeps the history honest:
+ *
+ * 1. The item's current revision is checked exactly (Vaultwarden itself only refuses a copy more than a second out of
+ *    date), so a stale edit stops before anything is written.
+ * 2. A new history file with the state being replaced is uploaded (`prepareHistory`). An edit never lands without its
+ *    version. If the history can't be written (attachments disabled, storage full), the edit still goes ahead and
+ *    the caller says so (`history: "failed"`).
+ * 3. The edit is sent.
+ * 4. Landed: the old history files are deleted. Refused: the new file is deleted, so no version describes a change
+ *    that never happened. No answer: the item's revision decides which of the two it was.
  */
-export async function updateItem(item: VaultItem, original: ItemDraft, draft: ItemDraft, vault: Vault) {
+export async function updateItem(
+  item: VaultItem,
+  original: ItemDraft,
+  draft: ItemDraft,
+  vault: Vault,
+  now = new Date()
+): Promise<SavedEdit> {
   if (!item.canEdit) throw new Error("You can't edit this item")
   const cipher = item.encrypted
   const current = await authedFetch<Cipher>(cipherPath(cipher.id))
   if (current.revisionDate !== cipher.revisionDate) throw new ConflictError()
 
-  const body = await buildCipherRequest({
-    draft,
-    existing: { cipher, original },
-    key: await keyFor(cipher, vault),
-    userId: vault.userId,
-    now: new Date(),
-  })
+  const key = await keyFor(cipher, vault)
+  const body = await buildCipherRequest({ draft, existing: { cipher, original }, key, userId: vault.userId, now })
+
+  const before = snapshotFromDraft(original)
+  const changed = !sameSnapshot(before, snapshotFromDraft(draft))
+  let pending: PendingHistory | null = null
+  if (changed) {
+    try {
+      const { prepareHistory } = await historyStore()
+      pending = await prepareHistory({ current, key, before, author: { id: vault.userId, email: getEmail() }, now })
+    } catch (error) {
+      console.error(error)
+    }
+  }
+
+  let saved: Cipher
   try {
-    return await authedFetch<Cipher>(cipherPath(cipher.id), { method: "PUT", ...jsonBody(body) })
+    saved = await authedFetch<Cipher>(cipherPath(cipher.id), { method: "PUT", ...jsonBody(body) })
   } catch (error) {
+    if (pending) await settleFailedEdit(cipher, pending, error)
     if (error instanceof ApiError && error.status === 400 && /out of date/i.test(error.message)) {
       throw new ConflictError()
     }
     throw error
   }
+
+  if (pending) {
+    await (await historyStore()).commitHistory(pending)
+    const gone = new Set(pending.replaced)
+    saved = { ...saved, attachments: saved.attachments?.filter((attachment) => !gone.has(attachment.id)) ?? null }
+  }
+  return {
+    cipher: saved,
+    before: changed ? before : null,
+    history: !changed ? "unchanged" : pending ? "saved" : "failed",
+  }
+}
+
+/** After a failed save: keep the new history file only if the edit reached the server after all. */
+async function settleFailedEdit(cipher: Cipher, pending: PendingHistory, error: unknown): Promise<void> {
+  // A 4xx answer is a refusal: nothing changed.
+  const refused = error instanceof ApiError && error.status >= 400 && error.status < 500
+  let landed = false
+  if (!refused) {
+    try {
+      landed = (await authedFetch<Cipher>(cipherPath(cipher.id))).revisionDate !== cipher.revisionDate
+    } catch (check) {
+      // Can't tell. Both files stay; the new version stays hidden while the item's revision is unchanged.
+      console.error(check)
+      return
+    }
+  }
+  const { commitHistory, discardHistory } = await historyStore()
+  if (landed) await commitHistory(pending)
+  else await discardHistory(pending)
 }
 
 /** Moves an item to the trash and returns it as the server now has it. */
@@ -82,7 +159,12 @@ export function restoreItem(item: Pick<VaultItem, "id">): Promise<Cipher> {
   return authedFetch<Cipher>(`${cipherPath(item.id)}/restore`, { method: "PUT" })
 }
 
-export async function deleteItemPermanently(item: Pick<VaultItem, "id">): Promise<void> {
+/**
+ * Erases an item from the server. Only items already in the trash: deleting is always trash first, so a slip of the
+ * hand can be undone. The server keeps no copy; only a server backup can bring the item back.
+ */
+export async function deleteItemPermanently(item: Pick<VaultItem, "id" | "deletedDate">): Promise<void> {
+  if (!item.deletedDate) throw new Error("Only items in the trash can be deleted permanently")
   await authedFetch(cipherPath(item.id), { method: "DELETE" })
 }
 

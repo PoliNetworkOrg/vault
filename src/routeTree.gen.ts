@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as LockRouteImport } from './routes/lock'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SsoRouteImport } from './routes/sso'
 import { Route as VaultRouteImport } from './routes/vault'
 
 const IndexRoute = IndexRouteImport.update({
@@ -35,6 +36,11 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SsoRoute = SsoRouteImport.update({
+  id: '/sso',
+  path: '/sso',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VaultRoute = VaultRouteImport.update({
   id: '/vault',
   path: '/vault',
@@ -46,6 +52,7 @@ export interface FileRoutesByFullPath {
   '/lock': typeof LockRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRoute
+  '/sso': typeof SsoRoute
   '/vault': typeof VaultRoute
 }
 export interface FileRoutesByTo {
@@ -53,6 +60,7 @@ export interface FileRoutesByTo {
   '/lock': typeof LockRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRoute
+  '/sso': typeof SsoRoute
   '/vault': typeof VaultRoute
 }
 export interface FileRoutesById {
@@ -61,14 +69,15 @@ export interface FileRoutesById {
   '/lock': typeof LockRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRoute
+  '/sso': typeof SsoRoute
   '/vault': typeof VaultRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/lock' | '/login' | '/settings' | '/vault'
+  fullPaths: '/' | '/lock' | '/login' | '/settings' | '/sso' | '/vault'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/lock' | '/login' | '/settings' | '/vault'
-  id: '__root__' | '/' | '/lock' | '/login' | '/settings' | '/vault'
+  to: '/' | '/lock' | '/login' | '/settings' | '/sso' | '/vault'
+  id: '__root__' | '/' | '/lock' | '/login' | '/settings' | '/sso' | '/vault'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -76,6 +85,7 @@ export interface RootRouteChildren {
   LockRoute: typeof LockRoute
   LoginRoute: typeof LoginRoute
   SettingsRoute: typeof SettingsRoute
+  SsoRoute: typeof SsoRoute
   VaultRoute: typeof VaultRoute
 }
 
@@ -109,6 +119,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sso': {
+      id: '/sso'
+      path: '/sso'
+      fullPath: '/sso'
+      preLoaderRoute: typeof SsoRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/vault': {
       id: '/vault'
       path: '/vault'
@@ -124,6 +141,7 @@ const rootRouteChildren: RootRouteChildren = {
   LockRoute: LockRoute,
   LoginRoute: LoginRoute,
   SettingsRoute: SettingsRoute,
+  SsoRoute: SsoRoute,
   VaultRoute: VaultRoute,
 }
 export const routeTree = rootRouteImport

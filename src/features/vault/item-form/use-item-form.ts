@@ -5,7 +5,7 @@ import { errorMessage } from "@/lib/errors"
 import { getKeys } from "@/lib/session"
 import { type Vault, type VaultItem, cipherKey, ownerKey } from "@/lib/vault/decrypt"
 import { type CreatableType, type ItemDraft, decryptDraft, draftChanged, emptyDraft } from "@/lib/vault/draft"
-import { ConflictError, createItem, storeCipher, updateItem } from "@/lib/vault/mutations"
+import { ConflictError, type SavedEdit, createItem, storeCipher, updateItem } from "@/lib/vault/mutations"
 import { createOrgItem } from "@/lib/vault/org-writes"
 import type { ItemOwner } from "@/lib/vault/organizations"
 import { vaultQuery } from "@/lib/vault/query"
@@ -111,8 +111,8 @@ export function useItemForm(target: FormTarget, vault: Vault, run: GuardedRun = 
     if (save.status === "error") setSave({ status: "idle" })
   }
 
-  /** Saves the draft; resolves to the saved item's id, or null when nothing was saved. */
-  async function submit(): Promise<string | null> {
+  /** Saves the draft; resolves to the saved item's id (and, for an edit, what it replaced), or null when not saved. */
+  async function submit(): Promise<{ id: string; edit: SavedEdit | null } | null> {
     if (!loaded || save.status === "saving") return null
     setSubmitted(true)
     if (Object.keys(errors).length > 0) return null
@@ -121,14 +121,17 @@ export function useItemForm(target: FormTarget, vault: Vault, run: GuardedRun = 
     try {
       const { item, original, draft: current } = loaded
       const organizationId = owner?.organizationId
-      const cipher = item
-        ? await run(() => updateItem(item, original, current, vault))
+      // Both go through the organization key guardrail: an edit of an organization's item (and its version
+      // history file) in `updateItem`, a new item in `createOrgItem`.
+      const edit = item ? await run(() => updateItem(item, original, current, vault)) : null
+      const cipher = edit
+        ? edit.cipher
         : organizationId
           ? await run(() => createOrgItem(current, vault, { organizationId, collectionIds: owner.collectionIds }))
           : await createItem(current, vault)
       await storeCipher(queryClient, cipher)
       setSave({ status: "idle" })
-      return cipher.id
+      return { id: cipher.id, edit }
     } catch (error) {
       if (error instanceof WriteCancelledError) {
         setSave({ status: "idle" })

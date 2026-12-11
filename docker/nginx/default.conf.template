@@ -1,0 +1,53 @@
+# ${VAULTWARDEN_UPSTREAM} is filled in by the nginx image's entrypoint (envsubst); nginx variables are left alone.
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 8080;
+    listen [::]:8080;
+    server_name _;
+    server_tokens off;
+
+    root /usr/share/nginx/html;
+
+    # Attachments go through /api; Vaultwarden's own limit applies after this one.
+    client_max_body_size 525m;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # The Vaultwarden API, and attachment downloads (the version history). The admin panel (/admin) is deliberately
+    # not proxied.
+    location ~ ^/(api|identity|icons|notifications|attachments)(/|$) {
+        proxy_pass ${VAULTWARDEN_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 1h;
+        proxy_request_buffering off;
+    }
+
+    # Hashed file names: safe to cache forever.
+    location /assets/ {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    # index.html, sso-connector.html, theme-init.js and the favicon: always revalidate so a new build is picked up.
+    location / {
+        include /etc/nginx/snippets/security-headers.conf;
+        add_header Cache-Control "no-cache" always;
+        index index.html;
+        try_files $uri $uri/ =404;
+    }
+}

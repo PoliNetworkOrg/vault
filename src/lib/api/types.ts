@@ -12,12 +12,29 @@ export interface TokenResponse {
   access_token: string
   expires_in: number
   refresh_token?: string
-  key: string
+  /** The user key, encrypted with the master key. Absent for an account created by single sign-on without a password. */
+  key?: string | null
   privateKey?: string | null
   kdf: number
   kdfIterations: number
   kdfMemory?: number | null
   kdfParallelism?: number | null
+  masterPasswordPolicy?: MasterPasswordPolicy | null
+  userDecryptionOptions?: { hasMasterPassword?: boolean } | null
+}
+
+/** The rules an organization sets for master passwords (`SSO_MASTER_PASSWORD_POLICY` on Vaultwarden). */
+export interface MasterPasswordPolicy {
+  minComplexity?: number | null
+  minLength?: number | null
+  requireLower?: boolean | null
+  requireUpper?: boolean | null
+  requireNumbers?: boolean | null
+  requireSpecial?: boolean | null
+}
+
+export interface ServerConfigResponse {
+  environment?: { vault?: string | null; identity?: string | null } | null
 }
 
 export interface TokenErrorResponse {
@@ -86,8 +103,6 @@ export interface Collection {
   manage?: boolean
 }
 
-export type CipherAttachment = Open<{ id: string; fileName: string | null; key: string | null; size?: string | null }>
-
 export const CipherType = { Login: 1, SecureNote: 2, Card: 3, Identity: 4, SshKey: 5 } as const
 export type CipherType = (typeof CipherType)[keyof typeof CipherType]
 
@@ -105,6 +120,20 @@ export type CipherLoginUri = Open<{ uri: string | null; match?: number | null; u
 export type CipherField = Open<{ name: string | null; value: string | null; type: number; linkedId?: number | null }>
 
 export type CipherPasswordHistory = Open<{ password: string; lastUsedDate: string }>
+
+/**
+ * An attachment as listed on its item. `fileName` is encrypted with the item's key; `key` is the attachment's own
+ * 64-byte key, encrypted with the item's key, and encrypts the contents. `url` carries a short-lived download token.
+ */
+export type CipherAttachment = Open<{
+  id: string
+  /** Null only in a damaged record. */
+  fileName: string | null
+  size?: string | number | null
+  /** Null for attachments from before attachment keys. */
+  key?: string | null
+  url?: string | null
+}>
 
 export type CipherLogin = Open<{
   username: string | null

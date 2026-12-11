@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+dist
+.tanstack
+*.tsbuildinfo
+.env
+.env*.local
+*.pem
+.DS_Store

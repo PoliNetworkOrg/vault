@@ -1,13 +1,23 @@
+import * as nodeCrypto from "node:crypto"
+
 // Signs in to a real Vaultwarden server and decrypts the vault, through the same code the pages use. Opt-in:
 //   VAULT_TEST_SERVER=http://127.0.0.1:8099 VAULT_TEST_EMAIL=… VAULT_TEST_PASSWORD=… pnpm test
 // Use a test account on a disposable server, never a real one.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test"
 
 import { ApiError } from "@/lib/api/client"
+import { isSsoRequired, serverEnvironment, ssoAvailability } from "@/lib/api/identity"
 import { type Cipher, CipherType, FieldType, type SyncResponse } from "@/lib/api/types"
-import { encryptString } from "@/lib/crypto/enc-string"
+import { DEFAULT_KDF } from "@/lib/crypto/account-keys"
+import { decryptBytes, decryptString, encryptBytes, encryptString } from "@/lib/crypto/enc-string"
+import { base64ToBytes, bytesToBase64 } from "@/lib/crypto/encoding"
+import { deriveMasterKey, hashMasterKey } from "@/lib/crypto/kdf"
+import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
+import { generateTotp, parseTotp } from "@/lib/crypto/totp"
+import { acceptPendingInvite, captureInvite, clearInvite, pendingInvite } from "@/lib/invite"
 import { type Vault, cipherKey, decryptVault, ownerKey } from "@/lib/vault/decrypt"
 import { decryptDraft, draftId, emptyDraft } from "@/lib/vault/draft"
+import { HISTORY_FILE_NAME } from "@/lib/vault/history"
 import {
   ConflictError,
   createItem,
@@ -17,18 +27,31 @@ import {
   updateItem,
 } from "@/lib/vault/mutations"
 import { buildCipherRequest } from "@/lib/vault/payload"
+import { loadItemHistory, restoreVersion } from "@/lib/vault/restore"
 
 import {
   authedFetch,
   completeSignIn,
+  completeSsoSignIn,
   getKeys,
   getStatus,
   lock,
+  setSsoMasterPassword,
   signOut,
   startSignIn,
+  startSsoSignIn,
   unlock,
   verifyPassword,
 } from "./session"
+import {
+  type SsoCallback,
+  SsoFlowError,
+  authorizeUrl,
+  codeChallenge,
+  createSsoFlow,
+  parseSsoCallback,
+  saveSsoFlow,
+} from "./sso"
 
 const server = process.env.VAULT_TEST_SERVER
 const email = process.env.VAULT_TEST_EMAIL ?? ""
@@ -124,7 +147,10 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
     })
     afterAll(async () => {
       // Some are already gone (the trash test deletes its own item); the server answers 400 for those.
-      for (const id of created) await deleteItemPermanently({ id }).catch(() => undefined)
+      for (const id of created) {
+        await trashItem({ id }).catch(() => undefined)
+        await deleteItemPermanently({ id, deletedDate: "trashed" }).catch(() => undefined)
+      }
     })
 
     it("creates, edits and reads back an item through a sync", async () => {
@@ -230,6 +256,10 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
       vault = await sync()
       expect(find(vault, cipher.id).deletedDate).toBeNull()
 
+      // Deleting forever is only for items in the trash.
+      await expect(deleteItemPermanently(find(vault, cipher.id))).rejects.toThrow(/trash/)
+      await trashItem(find(vault, cipher.id))
+      vault = await sync()
       await deleteItemPermanently(find(vault, cipher.id))
       vault = await sync()
       expect(vault.items.some((item) => item.id === cipher.id)).toBe(false)
@@ -293,5 +323,415 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
       expect(after.login?.password).toBe(seeded.login?.password)
       expect(after.name).not.toBe(seeded.name)
     })
+
+    describe("version history", () => {
+      const editPassword = async (id: string, password: string) => {
+        const vault = await sync()
+        const original = await draftOf(vault, id)
+        return updateItem(
+          find(vault, id),
+          original,
+          { ...structuredClone(original), login: { ...original.login, password } },
+          vault
+        )
+      }
+      const versionsOf = async (id: string) => {
+        const vault = await sync()
+        return loadItemHistory(find(vault, id), vault)
+      }
+
+      it("keeps the state before each edit in one encrypted attachment that other clients can open", async () => {
+        const vault = await sync()
+        const draft = emptyDraft(CipherType.Login)
+        draft.name = "History login"
+        draft.login.password = "v1"
+        const cipher = await createItem(draft, vault)
+        created.push(cipher.id)
+
+        expect((await editPassword(cipher.id, "v2")).history).toBe("saved")
+        expect((await editPassword(cipher.id, "v3")).history).toBe("saved")
+
+        const stored = await raw(cipher.id)
+        expect(stored.attachments).toHaveLength(1)
+        const history = await versionsOf(cipher.id)
+        expect(history.versions.map((version) => version.snapshot.login?.password)).toEqual(["v2", "v1"])
+        expect(history.versions[0]?.author).toEqual({ id: vault.userId, email })
+        expect(history.passwordHistory.map((entry) => entry.value)).toEqual(["v2", "v1"])
+
+        // Decrypted the way a Bitwarden client does it, with Node's crypto: attachment key and name under the item's
+        // key, contents under the attachment key, [type][iv][mac][data].
+        const keyBytes = Buffer.from(await decryptBytes(stored.attachments![0]!.key!, getKeys().userKey))
+        const attachment = stored.attachments![0]!
+        expect(await decryptString(attachment.fileName!, getKeys().userKey)).toBe(HISTORY_FILE_NAME)
+        const meta = await authedFetch<{ url: string }>(`/api/ciphers/${cipher.id}/attachment/${attachment.id}`)
+        const bytes = Buffer.from(
+          await (await serverFetch(new URL(meta.url).pathname + new URL(meta.url).search)).arrayBuffer()
+        )
+        expect(bytes[0]).toBe(2)
+        const mac = nodeCrypto
+          .createHmac("sha256", keyBytes.subarray(32))
+          .update(bytes.subarray(1, 17))
+          .update(bytes.subarray(49))
+          .digest()
+        expect(mac.equals(bytes.subarray(17, 49))).toBe(true)
+        const decipher = nodeCrypto.createDecipheriv("aes-256-cbc", keyBytes.subarray(0, 32), bytes.subarray(1, 17))
+        const json = JSON.parse(Buffer.concat([decipher.update(bytes.subarray(49)), decipher.final()]).toString("utf8"))
+        expect(json).toMatchObject({ format: "pnvault.version-history", version: 1, itemId: cipher.id })
+      })
+
+      it("leaves no version behind when the server refuses the edit", async () => {
+        const vault = await sync()
+        const cipher = await createItem({ ...emptyDraft(CipherType.Login), name: "Refused edit" }, vault)
+        created.push(cipher.id)
+        await editPassword(cipher.id, "v1")
+        const before = (await raw(cipher.id)).attachments?.map((attachment) => attachment.id)
+
+        vi.stubGlobal("fetch", (input: string, init?: RequestInit) =>
+          init?.method === "PUT" && input === `/api/ciphers/${cipher.id}`
+            ? Promise.resolve(new Response(JSON.stringify({ message: "Refused for the test" }), { status: 400 }))
+            : serverFetch(input, init)
+        )
+        try {
+          await expect(editPassword(cipher.id, "v2")).rejects.toBeInstanceOf(ApiError)
+        } finally {
+          vi.stubGlobal("fetch", serverFetch)
+        }
+        expect((await raw(cipher.id)).attachments?.map((attachment) => attachment.id)).toEqual(before)
+        expect((await versionsOf(cipher.id)).versions.map((version) => version.snapshot.login?.password)).toEqual([""])
+      })
+
+      it("survives an edit by another client, the trash and a restore, and restores a version", async () => {
+        let vault = await sync()
+        const cipher = await createItem(
+          { ...emptyDraft(CipherType.SecureNote), name: "Moving note", notes: "v1" },
+          vault
+        )
+        created.push(cipher.id)
+        vault = await sync()
+        const original = await draftOf(vault, cipher.id)
+        await updateItem(find(vault, cipher.id), original, { ...original, notes: "v2" }, vault)
+
+        // Another client saves the item as it received it, as stock Bitwarden clients do (attachments aren't sent).
+        const current = await raw(cipher.id)
+        const { attachments: _attachments, ...rest } = current
+        await authedFetch(`/api/ciphers/${cipher.id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...rest,
+            notes: await encryptString("v3 from another app", getKeys().userKey),
+            encryptedFor: vault.userId,
+            lastKnownRevisionDate: current.revisionDate,
+          }),
+        })
+        expect((await raw(cipher.id)).attachments).toHaveLength(1)
+
+        await trashItem({ id: cipher.id })
+        expect((await raw(cipher.id)).attachments).toHaveLength(1)
+        await restoreItem({ id: cipher.id })
+
+        const history = await versionsOf(cipher.id)
+        expect(history.versions.map((version) => version.snapshot.notes)).toEqual(["v1"])
+        vault = await sync()
+        await restoreVersion(find(vault, cipher.id), vault, history.versions[0]!.snapshot)
+        vault = await sync()
+        expect(find(vault, cipher.id).notes).toBe("v1")
+        expect((await versionsOf(cipher.id)).versions.map((version) => version.snapshot.notes)).toEqual([
+          "v3 from another app",
+          "v1",
+        ])
+      }, 15_000)
+
+      it("refuses to delete an item that isn't in the trash", async () => {
+        const vault = await sync()
+        const cipher = await createItem({ ...emptyDraft(CipherType.SecureNote), name: "Not trashed" }, vault)
+        created.push(cipher.id)
+        await expect(deleteItemPermanently(find(await sync(), cipher.id))).rejects.toThrow(/trash/)
+        expect((await raw(cipher.id)).id).toBe(cipher.id)
+      })
+    })
+  })
+})
+
+// Single sign-on against the SSO setup from compose.yaml (profile "sso"), with the mock identity provider's sign-in
+// form filled over plain HTTP in place of a browser. Opt-in:
+//   VAULT_TEST_SSO_SERVER=http://127.0.0.1:8106 pnpm test src/lib/integration.test.ts
+const ssoServer = process.env.VAULT_TEST_SSO_SERVER
+
+describe.skipIf(!ssoServer)("single sign-on against a Vaultwarden server", () => {
+  const ssoFetch = (input: string, init?: RequestInit) => realFetch(new URL(input, ssoServer), init)
+  // A fresh account each run: its first sign-on creates it without a master password.
+  const user = `sso-${Date.now().toString(36)}`
+  const ssoEmail = `${user}@example.org`
+  const masterPassword = "a long enough master password 42"
+  const grants: string[] = []
+
+  beforeAll(() => {
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+      if (input === "/identity/connect/token" && init?.body instanceof URLSearchParams) {
+        grants.push(init.body.get("grant_type") ?? "")
+      }
+      return ssoFetch(input, init)
+    })
+    const stored = new Map<string, string>()
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    })
+  })
+  afterAll(() => {
+    signOut()
+    vi.unstubAllGlobals()
+  })
+
+  /** What the browser does between `beginSso` and the connector page: authorize, the provider's form, the return. */
+  async function signOnAtProvider(name = user, address = ssoEmail): Promise<SsoCallback> {
+    const environment = await serverEnvironment()
+    const flow = createSsoFlow()
+    saveSsoFlow(flow)
+    const start = await realFetch(
+      authorizeUrl(environment.identity, environment.vault, flow, await codeChallenge(flow.codeVerifier)),
+      { redirect: "manual" }
+    )
+    expect(start.status).toBe(307)
+    const binding = start.headers.get("set-cookie")?.split(";")[0]
+    expect(binding).toMatch(/^VW_SSO_BINDING=/)
+
+    const login = await realFetch(start.headers.get("location")!, {
+      method: "POST",
+      redirect: "manual",
+      body: new URLSearchParams({ username: name, claims: JSON.stringify({ email: address, email_verified: true }) }),
+    })
+    const signin = await realFetch(login.headers.get("location")!, {
+      redirect: "manual",
+      headers: { Cookie: binding! },
+    })
+    const connector = new URL(signin.headers.get("location")!)
+    expect(connector.pathname).toBe("/sso-connector.html")
+    const callback = parseSsoCallback(connector.search)
+    expect(callback?.state).toBe(flow.state)
+    return callback!
+  }
+
+  it("creates the account, sets its master password and opens a working vault", async () => {
+    const result = await completeSsoSignIn(await startSsoSignIn(await signOnAtProvider()))
+    expect(result).toMatchObject({ status: "needs-password", account: { email: ssoEmail } })
+    if (result.status !== "needs-password") return
+    expect(getStatus()).toBe("signed-out")
+
+    await setSsoMasterPassword(result.account, masterPassword)
+    expect(getStatus()).toBe("unlocked")
+
+    const vault = await decryptVault(await authedFetch<SyncResponse>("/api/sync?excludeDomains=true"), getKeys())
+    const cipher = await createItem({ ...emptyDraft(CipherType.SecureNote), name: "SSO note", notes: "hello" }, vault)
+    const synced = await decryptVault(await authedFetch<SyncResponse>("/api/sync?excludeDomains=true"), getKeys())
+    expect(synced.items.find((item) => item.id === cipher.id)).toMatchObject({ name: "SSO note", notes: "hello" })
+
+    lock()
+    await unlock(masterPassword)
+    expect(getStatus()).toBe("unlocked")
+  })
+
+  it("refreshes the access token of a single sign-on session", async () => {
+    let refused = false
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+      if (input === "/identity/connect/token" && init?.body instanceof URLSearchParams) {
+        grants.push(init.body.get("grant_type") ?? "")
+      }
+      if (input.startsWith("/api/sync") && !refused) {
+        refused = true
+        return Promise.resolve(new Response("", { status: 401 }))
+      }
+      return ssoFetch(input, init)
+    })
+    await authedFetch<SyncResponse>("/api/sync?excludeDomains=true")
+    expect(refused).toBe(true)
+    expect(grants.at(-1)).toBe("refresh_token")
+    expect(getStatus()).toBe("unlocked")
+  })
+
+  describe("organization invitations, sent by email", () => {
+    const invitee = `${user}-invitee`
+    const inviteeEmail = `${invitee}@example.org`
+    const json = (body: unknown) => ({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+
+    /** An organization owned by the signed-in account, made the way a Bitwarden client makes one. */
+    async function createOrganization(name: string): Promise<string> {
+      const { publicKey } = await authedFetch<{ publicKey: string }>("/api/accounts/keys")
+      const orgKey = crypto.getRandomValues(new Uint8Array(64))
+      const ownerKey = await crypto.subtle.importKey(
+        "spki",
+        base64ToBytes(publicKey),
+        { name: "RSA-OAEP", hash: "SHA-1" },
+        false,
+        ["encrypt"]
+      )
+      const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP" }, ownerKey, orgKey))
+      const pair = await crypto.subtle.generateKey(
+        { name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-1" },
+        true,
+        ["encrypt", "decrypt"]
+      )
+      const orgSymmetric = await importSymmetricKey(orgKey)
+      const org = await authedFetch<{ id: string }>(
+        "/api/organizations",
+        json({
+          name,
+          billingEmail: ssoEmail,
+          collectionName: await encryptString("Default collection", orgSymmetric),
+          key: `4.${bytesToBase64(sealed)}`,
+          keys: {
+            publicKey: bytesToBase64(new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey))),
+            encryptedPrivateKey: await encryptBytes(
+              new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey)),
+              orgSymmetric
+            ),
+          },
+          planType: 0,
+        })
+      )
+      return org.id
+    }
+
+    async function invite(orgId: string): Promise<string> {
+      await authedFetch(
+        `/api/organizations/${orgId}/users/invite`,
+        json({ emails: [inviteeEmail], groups: [], type: 2, collections: [], permissions: {} })
+      )
+      // The link from the invitation email, as the email catcher holds it.
+      const mail = process.env.VAULT_TEST_SSO_MAIL ?? "http://127.0.0.1:8111"
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const search = await realFetch(`${mail}/api/v1/search?query=${encodeURIComponent(`to:${inviteeEmail}`)}`)
+        const { messages } = (await search.json()) as { messages: { ID: string }[] }
+        for (const { ID } of messages) {
+          const message = (await (await realFetch(`${mail}/api/v1/message/${ID}`)).json()) as { Text: string }
+          const link = /https?:\/\/\S+#\/accept-organization\/\?\S+/.exec(message.Text)?.[0]
+          if (link?.includes(orgId)) return link
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+      throw new Error("No invitation email arrived")
+    }
+
+    function openLink(link: string) {
+      const url = new URL(link)
+      captureInvite(
+        { hash: url.hash, pathname: url.pathname, search: url.search } as Location,
+        {
+          replaceState: () => {},
+        } as unknown as History
+      )
+      expect(pendingInvite()).not.toBeNull()
+    }
+
+    async function memberStatus(orgId: string): Promise<number | undefined> {
+      const members = await authedFetch<{ data: { email: string; status: number }[] }>(
+        `/api/organizations/${orgId}/users`
+      )
+      return members.data.find((member) => member.email === inviteeEmail)?.status
+    }
+
+    async function signInOwner() {
+      signOut()
+      expect(await completeSsoSignIn(await startSsoSignIn(await signOnAtProvider()))).toEqual({ status: "locked" })
+      await unlock(masterPassword)
+    }
+
+    it("joins when a new account sets its master password, and later with the token once signed in", async () => {
+      const first = await createOrganization("SSO invite (new account)")
+      openLink(await invite(first))
+      signOut()
+
+      const result = await completeSsoSignIn(await startSsoSignIn(await signOnAtProvider(invitee, inviteeEmail)))
+      if (result.status !== "needs-password") throw new Error(`Expected a new account, got ${result.status}`)
+      await setSsoMasterPassword(result.account, masterPassword, pendingInvite()?.organizationId)
+      clearInvite()
+
+      // An account that has a master password accepts with the token from the link.
+      await signInOwner()
+      expect(await memberStatus(first)).toBe(1) // Accepted
+      const second = await createOrganization("SSO invite (existing account)")
+      openLink(await invite(second))
+      signOut()
+      expect(await completeSsoSignIn(await startSsoSignIn(await signOnAtProvider(invitee, inviteeEmail)))).toEqual({
+        status: "locked",
+      })
+      await unlock(masterPassword)
+      expect(await acceptPendingInvite()).toBe("SSO invite (existing account)")
+      expect(pendingInvite()).toBeNull()
+
+      await signInOwner()
+      expect(await memberStatus(second)).toBe(1)
+    })
+  })
+
+  it("signs in again locked, and unlocks with the master password only", async () => {
+    signOut()
+    const result = await completeSsoSignIn(await startSsoSignIn(await signOnAtProvider()))
+    expect(result).toEqual({ status: "locked" })
+    expect(getStatus()).toBe("locked")
+
+    const before = grants.length
+    await expect(unlock(`${masterPassword}!`)).rejects.toThrow("Wrong master password")
+    await unlock(masterPassword)
+    expect(grants.length).toBe(before)
+    const vault = await decryptVault(await authedFetch<SyncResponse>("/api/sync?excludeDomains=true"), getKeys())
+    expect(vault.items.map((item) => item.name)).toContain("SSO note")
+  })
+
+  it("asks for the second factor after single sign-on, with the same code", async () => {
+    // Turn on an authenticator app for the account, as the account owner would.
+    const masterKey = await deriveMasterKey(masterPassword, ssoEmail, DEFAULT_KDF)
+    const masterPasswordHash = await hashMasterKey(masterKey, masterPassword, 1)
+    const json = (body: unknown) => ({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+    const setup = await authedFetch<{ authenticator: { key: string }; userVerificationToken: string }>(
+      "/api/two-factor/get-authenticator",
+      json({ masterPasswordHash })
+    )
+    const totp = parseTotp(setup.authenticator.key)
+    await authedFetch(
+      "/api/two-factor/authenticator",
+      json({
+        key: setup.authenticator.key,
+        token: await generateTotp(totp, Date.now()),
+        userVerificationToken: setup.userVerificationToken,
+      })
+    )
+
+    signOut()
+    const attempt = await startSsoSignIn(await signOnAtProvider())
+    expect(await completeSsoSignIn(attempt)).toEqual({ status: "two-factor", providers: [0] })
+    // A code is accepted once: the next window's, which the server's drift allowance accepts.
+    const code = await generateTotp(totp, Date.now() + 30_000)
+    expect(await completeSsoSignIn(attempt, { provider: 0, token: code, remember: false })).toEqual({
+      status: "locked",
+    })
+    await unlock(masterPassword)
+    expect(getStatus()).toBe("unlocked")
+  })
+
+  it("refuses a callback for another sign-in before exchanging its code", async () => {
+    signOut()
+    const callback = await signOnAtProvider()
+    // Another tab (or an attacker) started this flow: this tab's stored flow has a different state.
+    saveSsoFlow(createSsoFlow())
+    const before = grants.length
+    await expect(startSsoSignIn(callback)).rejects.toThrow(SsoFlowError)
+    expect(grants.length).toBe(before)
+  })
+
+  it("says the password grant is refused, and offers single sign-on", async () => {
+    expect(await ssoAvailability()).toEqual({ enabled: true, only: true })
+    const refusal = await completeSignIn(await startSignIn(ssoEmail, masterPassword)).catch((error: unknown) => error)
+    expect(isSsoRequired(refusal)).toBe(true)
   })
 })

@@ -10,7 +10,7 @@ import { cn } from "@/lib/cn"
 import { copyValue } from "@/lib/copy"
 import { errorMessage } from "@/lib/errors"
 import { getKeys } from "@/lib/session"
-import { toast } from "@/lib/toast"
+import { dismissToast, toast } from "@/lib/toast"
 import { type Vault, type VaultItem, cipherKey, ownerKey } from "@/lib/vault/decrypt"
 import { decryptDraft } from "@/lib/vault/draft"
 import {
@@ -24,32 +24,30 @@ import {
 } from "@/lib/vault/mutations"
 import { canEditHere, canShare, itemAccess } from "@/lib/vault/organizations"
 
+import { announceTrashed, undoToastId } from "./history/undo"
 import { LargeTypeDialog } from "./large-type-dialog"
 import { CollectionsDialog, ShareDialog } from "./org-dialogs"
 import { usePasswordCheck } from "./reprompt-gate"
 
 type Action = "trash" | "restore" | "delete"
-/** Actions that remove the item from view, and so ask first. Restoring doesn't. */
+/** Actions that ask first: deleting forever always, moving to the trash only for protected items (master password). */
 type ConfirmedAction = Exclude<Action, "restore">
 
-const actionCopy: Record<
-  ConfirmedAction,
-  { title: string; description: string; confirm: string; done: string; tone: "neutral" | "danger" }
-> = {
-  trash: {
-    title: "Move to the trash?",
-    description: "You can restore it from the trash later.",
-    confirm: "Move to trash",
-    done: "Item moved to the trash.",
-    tone: "neutral",
-  },
-  delete: {
-    title: "Delete permanently?",
-    description: "The item is erased from the server for good. This can't be undone.",
-    confirm: "Delete permanently",
-    done: "Item deleted.",
-    tone: "danger",
-  },
+function actionCopy(action: ConfirmedAction, name: string) {
+  return action === "trash"
+    ? {
+        title: "Move to the trash?",
+        description: "Enter your master password to move this protected item to the trash. You can restore it later.",
+        confirm: "Move to trash",
+        tone: "neutral" as const,
+      }
+    : {
+        title: `Delete “${name}” forever?`,
+        description:
+          "It is erased from the server, with its history. This can't be undone from this app: only a backup of the server could bring it back.",
+        confirm: "Delete forever",
+        tone: "danger" as const,
+      }
 }
 
 /** Running an action against the server and putting its result into the vault. Separate from the buttons. */
@@ -62,18 +60,24 @@ function useItemAction(item: VaultItem, onDeleted: () => void) {
     setPending(true)
     setError(null)
     try {
-      if (action === "trash") await storeCipher(queryClient, await trashItem(item))
-      else if (action === "restore") await storeCipher(queryClient, await restoreItem(item))
-      else {
+      if (action === "trash") {
+        await storeCipher(queryClient, await trashItem(item))
+        announceTrashed(queryClient, item)
+      } else if (action === "restore") {
+        await storeCipher(queryClient, await restoreItem(item))
+        toast({ title: "Item restored." })
+      } else {
         await deleteItemPermanently(item)
         onDeleted()
         removeCipher(queryClient, item.id)
+        dismissToast(undoToastId(item.id))
+        toast({ title: "Item deleted forever." })
       }
-      toast({ title: action === "restore" ? "Item restored." : actionCopy[action].done })
       return true
     } catch (caught) {
       console.error(caught)
       setError(errorMessage(caught, "action"))
+      if (action !== "delete") toast({ tone: "error", title: errorMessage(caught, "action") })
       return false
     } finally {
       setPending(false)
@@ -99,7 +103,7 @@ function useFavorite(item: VaultItem, vault: Vault) {
       const key = await cipherKey(cipher, await ownerKey(cipher, vault, getKeys()))
       const original = await decryptDraft(cipher, key)
       const draft = { ...structuredClone(original), favorite: !item.favorite }
-      await storeCipher(queryClient, await updateItem(item, original, draft, vault))
+      await storeCipher(queryClient, (await updateItem(item, original, draft, vault)).cipher)
       toast({ title: item.favorite ? "Removed from favorites." : "Added to favorites." })
     } catch (caught) {
       console.error(caught)
@@ -134,7 +138,8 @@ export interface ItemActionsProps {
 
 /**
  * The item's actions: the favorite toggle, Edit, and a `⋯` menu (large type, copy name, then Move to trash last); in
- * the trash, Restore and Delete permanently. Removing asks first, with the master password for protected items.
+ * the trash, Restore and Delete forever. Moving to the trash happens at once, with Undo in the toast (protected items
+ * ask for the master password first); deleting forever exists only in the trash, behind a confirmation.
  */
 export function ItemActions({
   item,
@@ -195,19 +200,19 @@ export function ItemActions({
       label: "Move to trash",
       icon: <Trash2 aria-hidden />,
       danger: true,
-      onSelect: () => setConfirming("trash"),
+      onSelect: () => (item.reprompt ? setConfirming("trash") : void action.run("trash")),
     })
   }
   if (inTrash && item.canDelete && layout === "bar") {
     destructive.push({
-      label: "Delete permanently",
+      label: "Delete forever",
       icon: <Trash2 aria-hidden />,
       danger: true,
       onSelect: () => setConfirming("delete"),
     })
   }
   const sections = [{ items: menu }, { items: destructive }].filter((section) => section.items.length > 0)
-  const copy = confirming ? actionCopy[confirming] : null
+  const copy = confirming ? actionCopy(confirming, item.name) : null
   const starToggle = writable && unlocked
 
   return (
@@ -245,7 +250,7 @@ export function ItemActions({
       )}
       {layout === "hero" && inTrash && item.canDelete && (
         <Button size="sm" variant="danger" className="h-9" onClick={() => setConfirming("delete")}>
-          <Trash2 /> Delete permanently
+          <Trash2 /> Delete forever
         </Button>
       )}
       {sections.length > 0 && (

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import { ChevronLeft, Star } from "lucide-react"
 import { useEffect, useRef } from "react"
 
@@ -11,6 +12,7 @@ import { Switch } from "@/components/ui/switch"
 import { TextField } from "@/components/ui/text-field"
 import { TextAreaField } from "@/components/ui/textarea-field"
 import { CollectionPicker } from "@/features/vault/collection-picker"
+import { announceEdit } from "@/features/vault/history/undo"
 import { ItemIcon } from "@/features/vault/item-icon"
 import { typeIcons } from "@/features/vault/nav"
 import { useGuardedWrite } from "@/features/vault/org-key"
@@ -71,6 +73,7 @@ interface ItemFormProps {
  * with the password strength estimator, when the editor first opens.
  */
 export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
+  const queryClient = useQueryClient()
   const guarded = useGuardedWrite(vault)
   const form = useItemForm(target, vault, guarded.run)
   const blocker = useUnsavedChanges(form.dirty && form.save.status !== "saving")
@@ -93,10 +96,11 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
   const typeName = typeLabels[type].singular
 
   async function submit() {
-    const id = await form.submit()
-    if (!id) return
-    toast({ title: item ? "Item saved." : `${typeName} created.` })
-    onSaved(id)
+    const saved = await form.submit()
+    if (!saved) return
+    if (item && saved.edit) announceEdit(queryClient, item, saved.edit, "Item saved.")
+    else toast({ title: `${typeName} created.` })
+    onSaved(saved.id)
     // Back in the item view, focus goes to its title, so the next Tab starts from the top of the item.
     requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-item-title]")?.focus())
   }

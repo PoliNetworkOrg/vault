@@ -6,8 +6,9 @@ import { defineConfig, lazyPlugins, loadEnv } from "vite-plus"
 const ignorePatterns = ["dist/**", "src/routeTree.gen.ts"]
 
 // The Vaultwarden paths the client calls. In development they are proxied to VAULT_PROXY_TARGET; in production the
-// client is served by Vaultwarden itself (WEB_VAULT_FOLDER), so they are same-origin.
-const serverPaths = ["/api", "/identity", "/icons", "/notifications"]
+// client is served by Vaultwarden itself (WEB_VAULT_FOLDER), so they are same-origin. `/attachments` serves attachment
+// downloads (the version history file).
+const serverPaths = ["/api", "/identity", "/icons", "/notifications", "/attachments"]
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "")

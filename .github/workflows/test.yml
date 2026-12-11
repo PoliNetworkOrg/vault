@@ -21,6 +21,11 @@ jobs:
           SIGNUPS_ALLOWED: "true"
           # A throwaway server: no volume to persist.
           I_REALLY_WANT_VOLATILE_STORAGE: "true"
+          # The integration tests sign in as two accounts many times; the defaults allow 10 sign-ins, then one a minute.
+          LOGIN_RATELIMIT_MAX_BURST: "1000"
+          LOGIN_RATELIMIT_SECONDS: "1"
+          UNAUTHENTICATED_RATELIMIT_MAX_BURST: "1000"
+          UNAUTHENTICATED_RATELIMIT_SECONDS: "1"
         ports:
           - 8099:80
     steps:
@@ -44,6 +49,7 @@ jobs:
         run: |
           until curl -sf http://127.0.0.1:8099/alive; do sleep 1; done
           pnpm seed
+          pnpm seed:org
           pnpm test:integration
       - name: Build
         run: pnpm build
