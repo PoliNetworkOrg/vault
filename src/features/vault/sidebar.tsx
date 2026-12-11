@@ -1,5 +1,15 @@
 import { Link } from "@tanstack/react-router"
-import { ChevronRight, Command, Lock, Menu, Search, TriangleAlert, X } from "lucide-react"
+import {
+  ChevronRight,
+  Command,
+  FingerprintPattern,
+  Lock,
+  Menu,
+  Search,
+  ShieldQuestionMark,
+  TriangleAlert,
+  X,
+} from "lucide-react"
 import { useEffect, useId, useRef } from "react"
 import { createPortal } from "react-dom"
 
@@ -14,6 +24,7 @@ import { AccountMenu } from "./account-menu"
 import { Brand, Logo } from "./brand"
 import { type FilterOption, filterGroups, flattenOptions, topPlaces } from "./nav"
 import { setExpanded, useExpandedPlaces } from "./nav-memory"
+import { needsComparison } from "./org-fingerprint"
 import { useVaultShell } from "./shell-context"
 
 /**
@@ -68,14 +79,17 @@ function NavLink({
   const children = option.children ?? []
   const open = children.length > 0 && isExpanded(option, filter, choices)
   const groupId = useId()
-  const changedKey =
-    option.value.startsWith("org:") &&
-    vault.organizations.find((organization) => `org:${organization.id}` === option.value)?.trust.status === "changed"
+  const shell = useVaultShell()
+  const organization = option.value.startsWith("org:")
+    ? vault.organizations.find((candidate) => `org:${candidate.id}` === option.value)
+    : undefined
+  const changedKey = organization?.trust.status === "changed"
+  const nudge = organization !== undefined && needsComparison(organization)
   return (
     <>
       <div
         className={cn(
-          "relative flex h-9 shrink-0 items-center rounded-pn-3 text-[13px] font-medium transition-colors duration-[120ms] pointer-coarse:h-11 pointer-coarse:text-sm",
+          "group/place relative flex h-9 shrink-0 items-center rounded-pn-3 text-[13px] font-medium transition-colors duration-[120ms] pointer-coarse:h-11 pointer-coarse:text-sm",
           active ? "bg-nav-active text-fg" : "text-fg-muted hover:bg-hover hover:text-fg"
         )}
         style={{ paddingLeft: depth * 16 }}
@@ -122,6 +136,27 @@ function NavLink({
             </span>
           )}
         </Link>
+        {organization && organization.trust.status !== "unavailable" && (
+          // The key's fingerprint phrase. Until it is compared on this device the button stays visible, the nudge;
+          // afterwards it shows on hover and focus only (always on touch).
+          <button
+            type="button"
+            onClick={() => shell.openOrgKey(organization.id)}
+            aria-label={`${organization.name}'s key fingerprint${nudge ? ", not compared yet" : ""}`}
+            data-tooltip={nudge ? "Key not compared yet" : "Key fingerprint"}
+            className={cn(
+              "-ml-1 grid h-full w-7 shrink-0 place-items-center rounded-pn-3 text-fg-muted transition-[color,opacity] duration-[120ms] hover:text-fg pointer-coarse:w-9",
+              !nudge &&
+                "can-hover:opacity-0 can-hover:group-hover/place:opacity-100 can-hover:group-focus-within/place:opacity-100"
+            )}
+          >
+            {nudge ? (
+              <ShieldQuestionMark aria-hidden className="size-3.5" />
+            ) : (
+              <FingerprintPattern aria-hidden className="size-3.5" />
+            )}
+          </button>
+        )}
       </div>
       {open && (
         <div id={groupId} role="group" aria-label={option.title ?? option.label} className="flex flex-col">

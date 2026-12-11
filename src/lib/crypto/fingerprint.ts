@@ -17,8 +17,9 @@ import { type Bytes, utf8ToBytes } from "./encoding"
  *     if words has 6 entries: stop
  *   phrase = words joined with "-"
  *
- * `EFF` is the EFF large wordlist (7776 words, `eff-large-wordlist.txt`, the second column, in file order), the list
- * Bitwarden uses for its account fingerprint phrases. Values from 62208 up are skipped instead of reduced, so every
+ * `EFF` is the EFF large wordlist (7776 words, in the published order: `eff-large-wordlist.txt` holds the second
+ * column of https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt, one word per line), the list Bitwarden uses
+ * for its account fingerprint phrases. Values from 62208 up are skipped instead of reduced, so every
  * word is exactly equally likely (no modulo bias): each word carries log2(7776) ≈ 12.9 bits and the phrase ≈ 77.5.
  * Running out of 16-bit values before 6 words are found has a probability below 2^-200; it throws.
  *
@@ -66,15 +67,14 @@ export function phraseWords(okm: Bytes, wordlist: readonly string[]): string[] {
   return words
 }
 
-/** Parses the EFF list as published: one `<five dice digits><tab><word>` per line. */
+/** Parses the wordlist: one lowercase word per line, 7776 different words. */
 export function parseWordlist(text: string): string[] {
   const words = text
     .split("\n")
-    .filter((line) => line.trim() !== "")
+    .filter((line) => line !== "")
     .map((line) => {
-      const match = /^[1-6]{5}\t([a-z-]+)\r?$/.exec(line)
-      if (!match?.[1]) throw new Error("Unexpected wordlist line")
-      return match[1]
+      if (!/^[a-z-]+$/.test(line)) throw new Error("Unexpected wordlist line")
+      return line
     })
   if (words.length !== WORDLIST_SIZE || new Set(words).size !== WORDLIST_SIZE) throw new Error("Unexpected wordlist")
   return words
@@ -82,7 +82,7 @@ export function parseWordlist(text: string): string[] {
 
 let wordlist: Promise<string[]> | null = null
 
-/** The wordlist (about 100 KB) loads on first use, in a chunk of its own, never with the vault. */
+/** The wordlist (about 60 KB) loads on first use, in a chunk of its own, never with the vault. */
 export function loadWordlist(): Promise<string[]> {
   wordlist ??= import("./eff-large-wordlist.txt?raw").then((module) => parseWordlist(module.default))
   wordlist.catch(() => {

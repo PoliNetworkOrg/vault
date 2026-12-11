@@ -1,12 +1,14 @@
+import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { ChevronLeft } from "lucide-react"
-import { type ReactNode, useRef } from "react"
+import { type ReactNode, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { SegmentedControl } from "@/components/ui/segmented-control"
 import { SelectField } from "@/components/ui/select-field"
 import { Switch } from "@/components/ui/switch"
 import { lastVaultLocation } from "@/features/vault/last-location"
+import { OrgKeyDialog, needsComparison } from "@/features/vault/org-fingerprint"
 import {
   CLEAR_DELAYS,
   type ClearDelay,
@@ -21,6 +23,8 @@ import { setSingleKeyShortcuts, useSingleKeyShortcuts } from "@/lib/preferences"
 import { getEmail, signOut } from "@/lib/session"
 import { THEME_PREFERENCES, setThemePreference, themeLabels, useThemePreference } from "@/lib/theme"
 import { toast } from "@/lib/toast"
+import type { VaultOrganization } from "@/lib/vault/decrypt"
+import { vaultQuery } from "@/lib/vault/query"
 
 function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -28,6 +32,50 @@ function SettingsSection({ title, children }: { title: string; children: ReactNo
       <h2 className="text-[15px] font-semibold">{title}</h2>
       {children}
     </section>
+  )
+}
+
+function keyStatus(organization: VaultOrganization): string {
+  if (organization.trust.status === "changed") return "Key changed: saving is blocked"
+  if (organization.trust.status === "unavailable") return "Key can't be opened on this device"
+  if (needsComparison(organization)) return "Key not compared yet"
+  return "Key compared on this device"
+}
+
+/** Each organization's key fingerprint, to compare with other members (`org-fingerprint.tsx`). */
+function OrganizationsSection() {
+  const { data: vault } = useQuery(vaultQuery)
+  const [open, setOpen] = useState<string | null>(null)
+  if (!vault || vault.organizations.length === 0) return null
+  return (
+    <SettingsSection title="Organizations">
+      <p className="-mt-2 text-[13px] text-fg-muted">
+        Compare each organization's key fingerprint with another member, so you know the server hasn't given you a key
+        of its own.
+      </p>
+      <ul className="flex flex-col divide-y">
+        {vault.organizations.map((organization) => (
+          <li key={organization.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
+            <div className="flex min-w-0 flex-col">
+              <span className="truncate text-sm font-medium">{organization.name}</span>
+              <span
+                className={
+                  organization.trust.status === "changed" ? "text-[13px] text-danger" : "text-[13px] text-fg-muted"
+                }
+              >
+                {keyStatus(organization)}
+              </span>
+            </div>
+            {organization.trust.status !== "unavailable" && (
+              <Button size="sm" onClick={() => setOpen(organization.id)}>
+                Key fingerprint
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <OrgKeyDialog vault={vault} organizationId={open} onClose={() => setOpen(null)} />
+    </SettingsSection>
   )
 }
 
@@ -113,6 +161,8 @@ export function SettingsPage() {
             The vault also locks when you reload the page or close the tab. Unlocking needs only your master password.
           </p>
         </SettingsSection>
+
+        <OrganizationsSection />
 
         <SettingsSection title="Keyboard">
           <Switch

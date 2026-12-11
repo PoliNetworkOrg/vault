@@ -328,7 +328,8 @@ nothing reads it. Leave `--pn-fg-subtle` as it is (shared), but stop using it fo
   copied check. Never colour an icon to decorate.
 - Type icons (Globe login, CreditCard card, IdCard identity, StickyNote note, KeyRound SSH key), plus
   Folder, FolderOpen (No folder), Building2 (organization), FolderTree (collection), UserRound (My vault),
-  TriangleAlert (organization key changed), Star, Trash2, Lock (re-prompt, lock), Eye/EyeOff, Copy/Check,
+  TriangleAlert (organization key changed), FingerprintPattern (organization key fingerprint),
+  ShieldQuestionMark (key not compared yet), Star, Trash2, Lock (re-prompt, lock), Eye/EyeOff, Copy/Check,
   ExternalLink (open), Dices (generate), RefreshCw (sync, regenerate), Ellipsis (`⋯`), ChevronDown (menus),
   Search, Settings, LogOut.
 - Favicons are user data, the only multicolour marks; always in a `--pn-favicon-bg` tile with `--pn-media-ring`, so a
@@ -463,6 +464,14 @@ template: one column, 640px max, `SectionSettings` cards, 20px padding, the dest
 │ │ Lock after                              15 minutes idle  │ │ read-only for now
 │ └──────────────────────────────────────────────────────────┘ │
 │ ┌──────────────────────────────────────────────────────────┐ │
+│ │ Organizations                                            │ │ only with organizations
+│ │ Compare each organization's key fingerprint with another │ │ hint 13 muted
+│ │ member, so you know the server hasn't given you a key of │ │
+│ │ its own.                                                 │ │
+│ │ PoliNetwork                          [Key fingerprint]   │ │ secondary, opens the fingerprint dialog
+│ │ Key not compared yet                                     │ │ status, 12 muted (danger when changed)
+│ └──────────────────────────────────────────────────────────┘ │
+│ ┌──────────────────────────────────────────────────────────┐ │
 │ │ Keyboard                                                 │ │
 │ │ Single-key shortcuts (/ and ?)                   ( ●)   │ │ Switch
 │ └──────────────────────────────────────────────────────────┘ │
@@ -590,6 +599,20 @@ Organizations are where PoliNetwork keeps its shared items, so they come first.
   {organization} told me they changed its key", "Keep blocking" (default) and a danger "Trust the new key". The Owner
   select lists such an organization disabled, and the item's history offers no Restore. A key that can't be checked against existing data asks before each
   write ("Save to {organization} anyway?" · "Trust the key and save").
+- **Key fingerprint.** Each available organization's sidebar row has a trailing 28px button (36px wide on touch, the
+  row's height) that opens `OrgKeyDialog` (`src/features/vault/org-fingerprint.tsx`), also reached from Settings →
+  Organizations. The dialog (FingerprintPattern in the header) says "Compare this phrase with another member, in person
+  or over a channel you trust. If it differs, don't save anything to {organization} and tell an admin.", then the
+  six-word phrase in DM Mono 15px in a bordered `--pn-surface` box, words joined by "-" and breaking only after one,
+  then a status line ("Not compared yet on this device." / "Compared on this device." in success, ShieldCheck) with a
+  ghost "Copy phrase". Footer: "Close" and, until compared, a primary "I've compared it", which stores the mark and
+  toasts "{Organization}'s key is marked as compared on this device.". For an unverified key the status explains that
+  the mark also trusts the key; a changed key shows the danger alert and no mark.
+- **Not compared yet.** A nudge, never a gate: until the key is compared on this device the sidebar button stays
+  visible with ShieldQuestionMark ("Key not compared yet" tooltip, the label adds ", not compared yet"), and an
+  organization's list header adds "· Key not compared yet" after the count, a link-style button that opens the dialog.
+  Once compared, the button shows FingerprintPattern on row hover and focus only (always on touch) and the header line
+  goes away. Reading and writing are never blocked by it.
 
 ---
 

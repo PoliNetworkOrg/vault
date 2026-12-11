@@ -20,10 +20,7 @@ const listText = readFileSync(new URL("./eff-large-wordlist.txt", import.meta.ur
 
 /** The algorithm as documented in `fingerprint.ts`, written again on Node's crypto. */
 function nodeFingerprint(orgKey: Buffer, organizationId: string): string[] {
-  const words = listText
-    .trim()
-    .split("\n")
-    .map((line) => line.split("\t")[1]!)
+  const words = listText.trim().split("\n")
   const salt = node.createHash("sha256").update(FINGERPRINT_LABEL, "utf8").digest()
   const okm = Buffer.from(node.hkdfSync("sha256", orgKey, salt, Buffer.from(organizationId.toLowerCase()), 128))
   const phrase: string[] = []
@@ -39,15 +36,17 @@ const fixedId = "1b2c3d4e-0000-4000-8000-00000000c0de"
 
 describe("organization key fingerprint", () => {
   it("uses the EFF large wordlist exactly as published", async () => {
-    // SHA-256 of https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt; Bitwarden ships the same 7776 words.
+    // `cut -f2` of https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt (SHA-256 addd3553…b903e), which is
+    // also, word for word, the list in Bitwarden's clients and SDK.
     expect(node.createHash("sha256").update(listText).digest("hex")).toBe(
-      "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
+      "6d557f0693958fb5e650b68b5bee585eb82cf4da32965505c789e924743bc522"
     )
     const words = await loadWordlist()
     expect(words).toHaveLength(7776)
     expect(words[0]).toBe("abacus")
     expect(words[7775]).toBe("zoom")
-    expect(() => parseWordlist("11111\tabacus\n")).toThrow()
+    expect(() => parseWordlist("abacus\n")).toThrow()
+    expect(() => parseWordlist(`11111\t${listText}`)).toThrow()
   })
 
   it("matches a known answer and an independent implementation", async () => {

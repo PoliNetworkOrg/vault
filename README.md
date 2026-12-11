@@ -36,7 +36,11 @@ same model:
 - Copied values are cleared from the clipboard after a delay (1 minute by default, adjustable per browser in
   Settings) and when the vault locks.
 - A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts.
-- Items from organizations, including items with their own cipher key.
+- Items from organizations, including items with their own cipher key. Items this client creates, moves into an
+  organization or edits get a key of their own, as the current Bitwarden clients do: see
+  [Item keys](#item-keys).
+- A fingerprint phrase for each organization's key, six words to compare with another member, with a per-device mark
+  once compared: see [Organization key fingerprints](#organization-key-fingerprints).
 - Writes into organizations: create an item in an organization's collections, move a personal item into an
   organization (every value encrypted again under its key, attachments and version history included), and change an item's collections,
   as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
@@ -78,6 +82,47 @@ What this client can bring back, and what it can't:
   moved into an organization keeps its versions.
 - **Items deleted forever** are erased from the server with their attachments, history included. Only a backup of the
   server's database (and its attachments folder) can bring them back.
+
+## Item keys
+
+Every item this client writes gets a key of its own, the way the current Bitwarden clients write items (cipher key
+encryption, server version 2024.2.0 and later):
+
+- A new item, personal or in an organization, gets 64 random bytes from `crypto.getRandomValues`, wrapped as a type 2
+  EncString (AES-256-CBC with a fresh IV, HMAC-SHA256) under the key of its owner: the user key, or the
+  organization's key through the guardrail. Its values, attachment keys and version history are encrypted under it.
+- Moving a personal item into an organization gives it a fresh item key, wrapped under the organization's key, and
+  encrypts every value again under it: passkeys, password history, linked and custom fields, URI checksums, attachment
+  keys and file names, and the version history file. Anything that can't be carried over faithfully (an attachment
+  without a key of its own, a value that doesn't open) stops the move with a message instead of losing data.
+- Editing an item without a key gives it one, as current Bitwarden clients do: the edit is built as usual, then the
+  whole item is encrypted again under a new key (URI checksums computed again), its attachments are re-wrapped in the
+  same request, and the new version history file is uploaded under the new key before the edit is sent. An item that
+  can't be carried over faithfully is edited without a key, as before.
+- The gate is the server's reported version (`/api/config`, 2024.2.0 or later, as the Bitwarden clients check it).
+  If it can't be read, items are written without a key of their own, which every server and client still reads.
+
+## Organization key fingerprints
+
+The server hands each member the organization's key, wrapped to the member's public key, and the server chooses
+which public key that is. A member can't tell from the key alone that it's the one the other members have, so the
+client shows a phrase derived from it, to compare with another member in person or over a channel they trust. A
+matching phrase means the same key. The phrase is in the organization's info dialog (the fingerprint button next to
+the organization in the sidebar, or Settings → Organizations). Once compared, "I've compared it" stores a mark on this
+device, inside the organization's key pin, so a different key resets it. Until then the sidebar and the list header
+show a small "Key not compared yet", which never blocks reading or writing.
+
+The phrase, version 1 (`src/lib/crypto/fingerprint.ts`):
+
+1. `salt = SHA-256(UTF-8("pnvault org fingerprint v1"))`, `info = UTF-8(lowercase(organization id))`.
+2. `okm = HKDF-SHA256(ikm = the 64-byte organization key, salt, info, length = 128 bytes)`.
+3. Read `okm` as big-endian 16-bit numbers. Skip any number of 62208 (8 × 7776) or more, map the others to
+   `number mod 7776`, which is uniform over the list, and take those words from the
+   [EFF large wordlist](https://www.eff.org/dice) (7776 words) until there are 6. Join them with `-`.
+
+Six words carry 77.5 bits. A server that doesn't know the real key can only guess at a phrase; one that learns a
+member's phrase would need a key whose phrase matches it, about 2^77 HKDF evaluations. The phrase depends only on the
+key and the organization id, so every member sees the same words, and they reveal nothing usable about the key.
 
 ## Development
 
@@ -215,5 +260,9 @@ UI rules, tokens and components are in [docs/design.md](docs/design.md).
 ## License
 
 [GNU General Public License v3.0](LICENSE).
+
+The fingerprint wordlist (`src/lib/crypto/eff-large-wordlist.txt`) is the
+[EFF large wordlist](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) by the Electronic
+Frontier Foundation, words only, under [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
 
 This project is not affiliated with Bitwarden, Inc. or the Vaultwarden project.

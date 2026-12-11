@@ -8,7 +8,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   memory. Only the server's own encrypted values (protected user key, private key) and tokens go to sessionStorage
   (`src/lib/session.ts`); decrypted data lives only in the TanStack Query cache, which is cleared on lock and sign-out
   (`src/main.tsx`). localStorage holds only preferences, the last filter (ids, no names) and organization key pins
-  (HMACs that reveal nothing about the keys). Never persist decrypted data, add a query persister, or log values.
+  (HMACs that reveal nothing about the keys, each with this device's "compared" mark for the key's fingerprint).
+  Never persist decrypted data, add a query persister, or log values.
   Two short-lived sessionStorage exceptions, neither vault data: a single sign-on's state and PKCE verifier until its
   answer arrives (`src/lib/sso.ts`), and an organization invitation link until it is accepted (`src/lib/invite.ts`).
 - **Single sign-on authenticates, it doesn't unlock.** The vault is still opened with the master password, locally.
@@ -41,6 +42,22 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   pinned without asking. The organization and collections of a write come from the user's explicit choice in the
   form, or from the stored item, never from decrypted or other untrusted data. Moving an item out of an organization
   is not supported.
+- **Every item gets a key of its own.** New items, items moved into an organization and keyless items on their next
+  edit get a 64-byte item key from `crypto.getRandomValues`, wrapped as a type 2 EncString under the owner's key (the
+  user key, or the organization key from `orgWriteKey`) by `newItemKey` (`src/lib/vault/item-key.ts`); only 64-byte
+  item keys are accepted. Gate: the server's `/api/config` version is 2024.2.0 or later (`itemKeysEnabled`, as the
+  Bitwarden clients check it); if it can't be read, write without item keys, never guess. Re-keying an item
+  (`rekeyItem`) re-encrypts the whole encrypted item as the server sent it, computes URI checksums again (Bitwarden
+  clients drop URIs whose checksum doesn't match on items with a key), and re-wraps every attachment in the same
+  request (`attachments2`); an attachment without a key of its own or a value that doesn't open refuses the move into
+  an organization, and makes an edit go ahead without migrating. A migrating edit keeps the history order below, with
+  the new history file uploaded under the new item key.
+- **The fingerprint compares, it doesn't decide.** Each organization's key has a phrase (`orgFingerprint`,
+  `src/lib/crypto/fingerprint.ts`: HKDF-SHA256 over the key, bound to the organization id, mapped without modulo bias
+  onto the EFF large wordlist; the algorithm is versioned and documented in the README). Changing it changes every
+  member's phrase: bump the label's version. Marking a key compared (`markOrgKeyCompared`, `src/lib/vault/org-trust.ts`)
+  only applies to the pin shown, refuses a changed key, and pins an unverified key, since the user compared it. The
+  nudge never blocks reading or writing. The wordlist is loaded lazily and must stay out of the main bundle.
 - **History is an edit's companion, never a side door.** Version history is an encrypted attachment on the item,
   under the key that encrypts the item's edits (`keyFor` in `src/lib/vault/mutations.ts`, so through the guardrail for
   organizations). Keep the order in `updateItem`: upload the new history file, send the edit, then delete the old

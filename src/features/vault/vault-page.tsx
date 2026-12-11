@@ -24,6 +24,7 @@ import { ItemList, type OpenedBy } from "./item-list"
 import { rememberVaultLocation } from "./last-location"
 import { filterLabel } from "./nav"
 import { landingFilter, rememberFilter } from "./nav-memory"
+import { OrgKeyDialog } from "./org-fingerprint"
 import { OrgKeyAlerts } from "./org-key"
 import { RepromptGate } from "./reprompt-gate"
 import { VaultShellContext } from "./shell-context"
@@ -78,6 +79,7 @@ export function VaultPage() {
   const searchEverywhere = widened.on && widened.filter === filter
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [orgKeyId, setOrgKeyId] = useState<string | null>(null)
   const [navOpen, setNavOpen] = useState(false)
   const [openedBy, setOpenedBy] = useState<OpenedBy | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
@@ -240,6 +242,7 @@ export function VaultPage() {
       openPalette: () => setPaletteOpen(true),
       openNav: () => setNavOpen(true),
       openShortcuts: () => setShortcutsOpen(true),
+      openOrgKey: (organizationId: string) => setOrgKeyId(organizationId),
       sync,
       syncing: isFetching,
       syncedAt: dataUpdatedAt,
@@ -384,6 +387,7 @@ export function VaultPage() {
       )}
       <NavDrawer vault={vault} filter={filter} open={navOpen} onClose={() => setNavOpen(false)} />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <OrgKeyDialog vault={vault} organizationId={orgKeyId} onClose={() => setOrgKeyId(null)} />
     </VaultShellContext.Provider>
   )
 }

@@ -6,6 +6,8 @@ export interface VaultShell {
   /** Phone: opens the navigation drawer (every filter, folder, collection and Trash). */
   openNav: () => void
   openShortcuts: () => void
+  /** Opens an organization's key fingerprint (`org-fingerprint.tsx`). */
+  openOrgKey: (organizationId: string) => void
   sync: () => void
   syncing: boolean
   /** When the vault was last fetched from the server (ms). */

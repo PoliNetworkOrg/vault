@@ -17,6 +17,7 @@ import { itemLocation } from "@/lib/vault/organizations"
 
 import { ItemIcon } from "./item-icon"
 import { filterGroups, filterOption, flattenOptions, topPlaces, typeIcons } from "./nav"
+import { needsComparison } from "./org-fingerprint"
 import { useVaultShell } from "./shell-context"
 import { filterSearch } from "./sidebar"
 
@@ -345,6 +346,27 @@ function emptyState(filter: VaultFilter, query: string, label: string, onClear: 
   )
 }
 
+/** On an organization's list, until its key's phrase is compared on this device: a quiet link to compare it. */
+function KeyNudge({ vault, filter }: { vault: Vault; filter: VaultFilter }) {
+  const shell = useVaultShell()
+  const organization = filter.startsWith("org:")
+    ? vault.organizations.find((candidate) => `org:${candidate.id}` === filter)
+    : undefined
+  if (!organization || !needsComparison(organization)) return null
+  return (
+    <>
+      <span aria-hidden>·</span>
+      <button
+        type="button"
+        onClick={() => shell.openOrgKey(organization.id)}
+        className="relative rounded-pn-2 text-fg-muted underline decoration-line-strong underline-offset-2 hover:text-fg hover:decoration-current pointer-coarse:before:absolute pointer-coarse:before:-inset-x-2 pointer-coarse:before:-inset-y-3 pointer-coarse:before:content-['']"
+      >
+        Key not compared yet
+      </button>
+    </>
+  )
+}
+
 /**
  * The searchable list of items. The list is one tab stop (`role="listbox"` with `aria-activedescendant`): ↑/↓,
  * Home/End and PageUp/PageDown move through it; side by side with the item, the item follows. Enter moves focus into
@@ -416,7 +438,10 @@ export function ItemList({
                 <FilterMenu vault={vault} filter={filter} label={label} />
               </span>
             </h1>
-            <p className="text-[13px] text-fg-muted tabular-nums">{formatCount(items.length, total)}</p>
+            <p className="flex flex-wrap items-center gap-x-1.5 text-[13px] text-fg-muted">
+              <span className="tabular-nums">{formatCount(items.length, total)}</span>
+              <KeyNudge vault={vault} filter={filter} />
+            </p>
           </div>
           {filter !== "trash" && canCreate && <NewItemButton onCreate={onCreate} />}
         </div>

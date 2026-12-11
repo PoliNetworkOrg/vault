@@ -157,8 +157,14 @@ describe("decryptVault", () => {
       collections: [{ id: "collection", organizationId: "org", name: encrypt("Admins", swapped) }],
       ciphers: [],
     }
+    expect(first.organizations[0]?.compared).toBe(false)
+    store.markCompared("user", "org", store.entries.get("user:org")!)
+    expect((await decryptVault(sync, keys, store)).organizations[0]?.compared).toBe(true)
+
     const second = await decryptVault(tampered, keys, store)
     expect(second.organizations[0]?.trust).toEqual({ status: "changed" })
+    // The comparison was of the pinned key, not of this one.
+    expect(second.organizations[0]?.compared).toBe(false)
     expect(second.collections[0]?.name).toBe("Admins")
     // The pin is left as it was: only the user can trust the new key.
     expect(store.entries.get("user:org")).toBe(await orgKeyPin(keys.pinKey, "org", new Uint8Array(orgKey)))
