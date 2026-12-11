@@ -1,0 +1,217 @@
+import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
+
+/**
+ * What this device remembers about the account's organizations, for the guardrail (`org-trust.ts`): one record per
+ * organization id, in localStorage, under a name the server can't influence.
+ *
+ * **Namespace.** Records live under `org-trust:<namespace>`, with `namespace = base64url(HMAC-SHA256(pinKey,
+ * "pnvault org-trust namespace v1"))` and `pinKey` derived from the user key (`derivePinKey`). The server can't
+ * compute it without the user key, and can't steer it: the user id it sends in the sync (`profile.id`) or the token
+ * plays no part, so changing them doesn't make the organizations look new. Every pin is `HMAC(pinKey, orgId ‖ 64-byte
+ * key)`, at least 64 bytes long; the namespace label is shorter, so the two can never be the same message.
+ *
+ * **What a record holds** (nothing secret, nothing decrypted from the vault):
+ * - `pin`: the pinned key's HMAC, or null while nothing is pinned;
+ * - `confirmed`: how the user confirmed writing with that pin, or null: "compared" (they compared the key's
+ *   fingerprint phrase with another member) or "not-compared" (they chose to save without comparing);
+ * - `name`: the organization's name as last seen, encrypted under the user key (a type 2 EncString), so the device can
+ *   say which organization disappeared, or which one a newcomer imitates, without keeping names in the clear;
+ * - `seen`: "known", "new" (appeared on a device that already knew others, not yet acknowledged), "gone" (missing
+ *   from the latest sync, not yet acknowledged) or "left" (missing, acknowledged);
+ * - `lookalike`: it appeared with the same name as an organization this device already knew. Writes stay blocked
+ *   until the user reviews it.
+ *
+ * **Missing records.** The server can make storage disappear (a `Clear-Site-Data` header where the client shares its
+ * origin, or simply by serving the client). A missing record therefore never means trusted: it is a first sighting,
+ * and the first write still asks for a confirmation with the fingerprint phrase.
+ */
+
+export type WriteConfirmation = "compared" | "not-compared"
+export type SeenState = "known" | "new" | "gone" | "left"
+
+export interface OrgRecord {
+  pin: string | null
+  confirmed: WriteConfirmation | null
+  /** The name, encrypted under the user key; null when not known (records moved from the old layout). */
+  name: string | null
+  seen: SeenState
+  lookalike: boolean
+}
+
+export interface TrustBook {
+  orgs: Record<string, OrgRecord>
+}
+
+const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
+const STORAGE_PREFIX = "org-trust:"
+/** Where pins were kept before the namespace: `org-key-pin:<server's user id>:<organization id>`. */
+const LEGACY_PREFIX = "org-key-pin:"
+
+/** The account's namespace on this device, from the pin key. */
+export async function trustNamespace(pinKey: CryptoKey): Promise<string> {
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", pinKey, utf8ToBytes(NAMESPACE_LABEL)))
+  return bytesToBase64(mac).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+}
+
+export const emptyRecord = (): OrgRecord => ({
+  pin: null,
+  confirmed: null,
+  name: null,
+  seen: "known",
+  lookalike: false,
+})
+
+const SEEN: readonly SeenState[] = ["known", "new", "gone", "left"]
+
+function parseRecord(value: unknown): OrgRecord | null {
+  if (value === null || typeof value !== "object") return null
+  const entry = value as Record<string, unknown>
+  const pin = typeof entry.pin === "string" && entry.pin ? entry.pin : null
+  const confirmed = entry.confirmed === "compared" || entry.confirmed === "not-compared" ? entry.confirmed : null
+  return {
+    pin,
+    // A confirmation belongs to a pin; without one it means nothing.
+    confirmed: pin ? confirmed : null,
+    name: typeof entry.name === "string" && entry.name.startsWith("2.") ? entry.name : null,
+    seen: SEEN.includes(entry.seen as SeenState) ? (entry.seen as SeenState) : "known",
+    lookalike: entry.lookalike === true,
+  }
+}
+
+/** Parses a stored book. Damaged records are dropped (a first sighting again, never trusted); damaged JSON is none. */
+export function parseBook(stored: string | null): TrustBook | null {
+  if (!stored) return null
+  try {
+    const parsed: unknown = JSON.parse(stored)
+    if (parsed === null || typeof parsed !== "object" || !("orgs" in parsed)) return null
+    const orgs: Record<string, OrgRecord> = {}
+    const entries = parsed.orgs
+    if (entries === null || typeof entries !== "object") return null
+    for (const [id, value] of Object.entries(entries)) {
+      const record = parseRecord(value)
+      if (record) orgs[id] = record
+    }
+    return { orgs }
+  } catch (error) {
+    console.error(error)
+    return null
+  }
+}
+
+export function serializeBook(book: TrustBook): string {
+  const orgs: Record<string, Partial<OrgRecord>> = {}
+  for (const [id, record] of Object.entries(book.orgs)) {
+    orgs[id] = {
+      pin: record.pin,
+      confirmed: record.confirmed,
+      name: record.name,
+      seen: record.seen,
+      ...(record.lookalike && { lookalike: true }),
+    }
+  }
+  return JSON.stringify({ v: 1, orgs })
+}
+
+/** A pin record of the old layout: the bare pin, or `{"pin":…,"compared":true}`. Anything else is none. */
+export function parseLegacyRecord(stored: string | null): { pin: string; compared: boolean } | null {
+  if (!stored) return null
+  if (!stored.startsWith("{")) return { pin: stored, compared: false }
+  try {
+    const parsed: unknown = JSON.parse(stored)
+    if (parsed !== null && typeof parsed === "object" && "pin" in parsed && typeof parsed.pin === "string") {
+      return { pin: parsed.pin, compared: "compared" in parsed && parsed.compared === true }
+    }
+  } catch (error) {
+    console.error(error)
+  }
+  return null
+}
+
+export interface TrustStore {
+  load(namespace: string): TrustBook | null
+  save(namespace: string, book: TrustBook): void
+  /** Records of the old layout for a user id: organization id → stored value. */
+  legacy(userId: string): Map<string, string>
+  removeLegacy(userId: string, organizationIds: readonly string[]): void
+}
+
+/**
+ * localStorage, with an in-memory copy for browsers that refuse storage (private windows): there records last only
+ * until the tab closes, and the next session starts from first sightings again. Storage that works but lost records
+ * (cleared by the user or by the server) is believed: those organizations are first sightings again.
+ */
+export function createTrustStore(storage: () => Storage | undefined = () => globalThis.localStorage): TrustStore {
+  const memory = new Map<string, string>()
+  const get = (key: string): string | null => {
+    try {
+      const store = storage()
+      // Storage that answers is the truth, even when it lost a record: a cleared record is a first sighting.
+      if (store) return store.getItem(key)
+    } catch (error) {
+      console.error(error)
+    }
+    return memory.get(key) ?? null
+  }
+  return {
+    load: (namespace) => parseBook(get(STORAGE_PREFIX + namespace)),
+    save(namespace, book) {
+      const value = serializeBook(book)
+      memory.set(STORAGE_PREFIX + namespace, value)
+      try {
+        storage()?.setItem(STORAGE_PREFIX + namespace, value)
+      } catch (error) {
+        console.error(error)
+      }
+    },
+    legacy(userId) {
+      const prefix = `${LEGACY_PREFIX}${userId}:`
+      const found = new Map<string, string>()
+      try {
+        const store = storage()
+        for (let index = 0; store && index < store.length; index++) {
+          const key = store.key(index)
+          const value = key?.startsWith(prefix) ? store.getItem(key) : null
+          if (key && value) found.set(key.slice(prefix.length), value)
+        }
+      } catch (error) {
+        console.error(error)
+      }
+      return found
+    },
+    removeLegacy(userId, organizationIds) {
+      try {
+        for (const id of organizationIds) storage()?.removeItem(`${LEGACY_PREFIX}${userId}:${id}`)
+      } catch (error) {
+        console.error(error)
+      }
+    },
+  }
+}
+
+export const trustStore = createTrustStore()
+
+/**
+ * Moves the old layout's pins into the namespace, once: only when the namespace has no book yet. The old records were
+ * keyed by the user id the server sends, so the server picks which ones come over; that can only make a key look
+ * changed (another account's pins don't match) or new (a first sighting, which asks before the first write), never
+ * trusted. Compared keys keep their mark; other pins come over unconfirmed, so the first write after the update asks
+ * once. Organizations not in the current sync come over as already acknowledged departures ("left"), without a name.
+ */
+export function migrateLegacy(store: TrustStore, namespace: string, userId: string, present: ReadonlySet<string>) {
+  if (store.load(namespace)) return
+  const legacy = store.legacy(userId)
+  const orgs: Record<string, OrgRecord> = {}
+  for (const [id, value] of legacy) {
+    const record = parseLegacyRecord(value)
+    if (!record) continue
+    orgs[id] = {
+      ...emptyRecord(),
+      pin: record.pin,
+      confirmed: record.compared ? "compared" : null,
+      seen: present.has(id) ? "known" : "left",
+    }
+  }
+  if (Object.keys(orgs).length === 0) return
+  store.save(namespace, { orgs })
+  store.removeLegacy(userId, [...legacy.keys()])
+}

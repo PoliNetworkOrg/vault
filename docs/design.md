@@ -328,7 +328,8 @@ nothing reads it. Leave `--pn-fg-subtle` as it is (shared), but stop using it fo
   copied check. Never colour an icon to decorate.
 - Type icons (Globe login, CreditCard card, IdCard identity, StickyNote note, KeyRound SSH key), plus
   Folder, FolderOpen (No folder), Building2 (organization), FolderTree (collection), UserRound (My vault),
-  TriangleAlert (organization key changed), Star, Trash2, Lock (re-prompt, lock), Eye/EyeOff, Copy/Check,
+  TriangleAlert (organization key changed), FingerprintPattern (organization key fingerprint),
+  ShieldQuestionMark (key not compared yet), Star, Trash2, Lock (re-prompt, lock), Eye/EyeOff, Copy/Check,
   ExternalLink (open), Dices (generate), RefreshCw (sync, regenerate), Ellipsis (`⋯`), ChevronDown (menus),
   Search, Settings, LogOut.
 - Favicons are user data, the only multicolour marks; always in a `--pn-favicon-bg` tile with `--pn-media-ring`, so a
@@ -463,6 +464,26 @@ template: one column, 640px max, `SectionSettings` cards, 20px padding, the dest
 │ │ Lock after                              15 minutes idle  │ │ read-only for now
 │ └──────────────────────────────────────────────────────────┘ │
 │ ┌──────────────────────────────────────────────────────────┐ │
+│ │ Your fingerprint phrase                                  │ │
+│ │ When an admin confirms you as a member of an             │ │ hint 13 muted: when to use it, not secret,
+│ │ organization, they compare this phrase with the one…     │ │ same in every Bitwarden app
+│ │ ┌──────────────────────────────────────────────────────┐ │ │
+│ │ │ unfailing-spearman-hardwired-depth-rage              │ │ │ Phrase: DM Mono 15, bordered --pn-surface
+│ │ └──────────────────────────────────────────────────────┘ │ │
+│ │                                         [⧉ Copy phrase]  │ │ ghost sm; skeleton while it loads
+│ └──────────────────────────────────────────────────────────┘ │
+│ ┌──────────────────────────────────────────────────────────┐ │
+│ │ Organizations                                            │ │ only with organizations
+│ │ Compare each organization's key fingerprint with another │ │ hint 13 muted
+│ │ member, so you know the server hasn't given you a key of │ │
+│ │ its own.                                                 │ │
+│ │ PoliNetwork                          [Key fingerprint]   │ │ secondary, opens the fingerprint dialog
+│ │ Key not compared yet                                     │ │ status, 12 muted: or "Saved to without comparing
+│ │                                                          │ │ the key", "Key compared on this device"; danger
+│ │                                                          │ │ for "Key changed" / "Same name as another
+│ │                                                          │ │ organization: saving is blocked"
+│ └──────────────────────────────────────────────────────────┘ │
+│ ┌──────────────────────────────────────────────────────────┐ │
 │ │ Keyboard                                                 │ │
 │ │ Single-key shortcuts (/ and ?)                   ( ●)   │ │ Switch
 │ └──────────────────────────────────────────────────────────┘ │
@@ -571,7 +592,10 @@ Organizations are where PoliNetwork keeps its shared items, so they come first.
   Social/Instagram" once widened. A search with no results in the place offers the same widening as its action.
 - **Owner and collections in the item form.** New items get an Owner select beside Folder: each organization the
   account can add to, then My vault unless the policy forbids it (the hint says "Your organization's policy keeps every
-  item in the organization."). It defaults to the current place. For an organization, a "Collections" card lists its
+  item in the organization."). It defaults to the current place; outside an organization, under that policy, it
+  defaults to an organization only when exactly one is confirmed on this device, else it starts on a disabled "Choose
+  an organization" option and saving says "Choose where to save the item." under the select. Organizations that can't
+  be saved to stay listed, disabled, with "(key changed, blocked)" or "(under review, blocked)". For an organization, a "Collections" card lists its
   writable collections as nested checkboxes (`CollectionPicker`); the filtered collection starts ticked, at least one
   is required ("Choose at least one collection."), and the hint says "Everyone with access to a ticked collection can
   see the item." Collections whose passwords are hidden say so at the right. Editing shows the organization and
@@ -588,8 +612,39 @@ Organizations are where PoliNetwork keeps its shared items, so they come first.
   `InlineAlert` "{Organization}'s key changed since this device last saw it. Saving to {organization} is blocked." with
   a Review button. Review opens `ChangedKeyDialog`: what happened and why it matters, a required checkbox "An owner of
   {organization} told me they changed its key", "Keep blocking" (default) and a danger "Trust the new key". The Owner
-  select lists such an organization disabled, and the item's history offers no Restore. A key that can't be checked against existing data asks before each
-  write ("Save to {organization} anyway?" · "Trust the key and save").
+  select lists such an organization disabled, and the item's history offers no Restore.
+- **First save to an organization.** `OrgWriteConfirmHost` (`src/features/vault/org-key.tsx`, mounted once in the
+  vault) answers every write's first-save question, whatever started it. Dialog with FingerprintPattern: "First save to
+  {organization} from this device", "Check that this device has {organization}'s real key: compare this phrase with
+  another member before saving, in person or over a channel you trust. If it differs, cancel and tell an admin.", the
+  phrase as in the fingerprint dialog, "Each member sees the same phrase for the same key." with a ghost "Copy phrase",
+  and for a key that can't be checked a warning `InlineAlert` saying why and that every save asks until it is
+  compared. Buttons: Cancel (focused) and a primary "I've compared it" on the right, a ghost "Save without comparing"
+  on the left (on phones, a full-width row under the other two). Cancel and Esc save nothing ("Nothing was saved.").
+- **Look-alike organization.** A danger `InlineAlert` "Another organization called {name} appeared. This device
+  already knew one with that name, so saving to the new one is blocked." with Review, which opens `LookalikeDialog`
+  ("Is {name} who it says it is?", ShieldAlert): what a tampered server could do, a required checkbox "An owner told
+  me {name} is a new organization", "Keep blocking" (default) and a danger "Allow saving to it".
+- **Organizations that come and go.** One warning `InlineAlert` for every organization that disappeared from the sync
+  ("{A, B and C} are no longer in your vault. If you didn't leave them, tell an admin: the server may be hiding them
+  from you.") and one info alert for the new ones on a device that already knew others ("You're now in {name}. If you
+  didn't expect to join it, don't save anything there and ask an admin."), each with a single Dismiss. Alerts stack
+  most serious first: changed key, look-alike, gone, new.
+- **Key fingerprint.** Each available organization's sidebar row has a trailing 28px button (36px wide on touch, the
+  row's height) that opens `OrgKeyDialog` (`src/features/vault/org-fingerprint.tsx`), also reached from Settings →
+  Organizations. The dialog (FingerprintPattern in the header) says "Compare this phrase with another member, in person
+  or over a channel you trust. If it differs, don't save anything to {organization} and tell an admin.", then the
+  six-word phrase in DM Mono 15px in a bordered `--pn-surface` box, words joined by "-" and breaking only after one,
+  then a status line ("Not compared yet on this device." / "Compared on this device." in success, ShieldCheck) with a
+  ghost "Copy phrase". Footer: "Close" and, until compared, a primary "I've compared it", which stores the mark and
+  toasts "{Organization}'s key is marked as compared on this device.". For an unverified key the status explains that
+  the mark also trusts the key; a changed key shows the danger alert and no mark.
+- **Not compared yet.** A nudge, never a gate: until the key is compared on this device the sidebar button stays
+  visible with ShieldQuestionMark ("Key not compared yet" tooltip, the label adds ", not compared yet"), and an
+  organization's list header adds "· Key not compared yet" after the count, a link-style button that opens the dialog.
+  Once compared, the button shows FingerprintPattern on row hover and focus only (always on touch) and the header line
+  goes away. Reading is never blocked by it. An organization saved to without comparing says "Saved to without
+  comparing the key" in Settings and keeps the nudge.
 
 ---
 

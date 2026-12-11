@@ -8,7 +8,8 @@ import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { decryptVault } from "./decrypt"
 import { filterCounts, matchesFilter, matchesQuery, parseFilter } from "./filter"
-import { type PinStore, derivePinKey, orgKeyPin } from "./org-trust"
+import { derivePinKey, orgKeyPin } from "./org-trust"
+import { createTrustStore, trustNamespace } from "./org-trust-store"
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
 
@@ -96,12 +97,23 @@ async function fixture() {
   return { sync, keys, orgKey, publicKey }
 }
 
-function memoryStore(): PinStore & { entries: Map<string, string> } {
-  const entries = new Map<string, string>()
+/** A trust store over a Map, with a way to read the account's records. */
+function memoryStore() {
+  const data = new Map<string, string>()
+  const storage = {
+    get length() {
+      return data.size
+    },
+    key: (index: number) => [...data.keys()][index] ?? null,
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => void data.set(key, value),
+    removeItem: (key: string) => void data.delete(key),
+  } as Storage
+  const store = createTrustStore(() => storage)
   return {
-    entries,
-    get: (userId, organizationId) => entries.get(`${userId}:${organizationId}`) ?? null,
-    set: (userId, organizationId, pin) => void entries.set(`${userId}:${organizationId}`, pin),
+    ...store,
+    data,
+    record: async (pinKey: CryptoKey, id = "org") => store.load(await trustNamespace(pinKey))?.orgs[id],
   }
 }
 
@@ -131,8 +143,18 @@ describe("decryptVault", () => {
     const { sync, keys, orgKey, publicKey } = await fixture()
     const store = memoryStore()
     const first = await decryptVault(sync, keys, store)
-    expect(first.organizations[0]).toMatchObject({ trust: { status: "trusted" }, evidence: { verified: 2, failed: 0 } })
-    expect(store.entries.get("user:org")).toBe(await orgKeyPin(keys.pinKey, "org", new Uint8Array(orgKey)))
+    expect(first.organizations[0]).toMatchObject({
+      trust: { status: "trusted" },
+      evidence: { verified: 2, failed: 0 },
+      // Pinned for reading; the first write still asks.
+      confirmed: null,
+      compared: false,
+      isNew: false,
+      lookalike: false,
+    })
+    const pin = await orgKeyPin(keys.pinKey, "org", new Uint8Array(orgKey))
+    expect(await store.record(keys.pinKey)).toMatchObject({ pin, confirmed: null, seen: "known" })
+    expect(first.departedOrganizations).toEqual([])
 
     // The server swaps in a key of its own, wrapped to the account's public key, with data it encrypted under it.
     const swapped = node.randomBytes(64)
@@ -151,11 +173,21 @@ describe("decryptVault", () => {
       collections: [{ id: "collection", organizationId: "org", name: encrypt("Admins", swapped) }],
       ciphers: [],
     }
+    const namespace = await trustNamespace(keys.pinKey)
+    const book = store.load(namespace)!
+    store.save(namespace, { orgs: { org: { ...book.orgs.org!, confirmed: "compared" } } })
+    expect((await decryptVault(sync, keys, store)).organizations[0]).toMatchObject({
+      compared: true,
+      confirmed: "compared",
+    })
+
     const second = await decryptVault(tampered, keys, store)
     expect(second.organizations[0]?.trust).toEqual({ status: "changed" })
+    // The comparison was of the pinned key, not of this one.
+    expect(second.organizations[0]).toMatchObject({ compared: false, confirmed: null })
     expect(second.collections[0]?.name).toBe("Admins")
     // The pin is left as it was: only the user can trust the new key.
-    expect(store.entries.get("user:org")).toBe(await orgKeyPin(keys.pinKey, "org", new Uint8Array(orgKey)))
+    expect((await store.record(keys.pinKey))?.pin).toBe(pin)
   })
 
   it("doesn't pin a first sighting whose data doesn't verify", async () => {
@@ -166,7 +198,37 @@ describe("decryptVault", () => {
     expect(vault.organizations[0]?.trust).toEqual({ status: "unverified", reason: "failed" })
     const empty = await decryptVault({ ...sync, collections: [], ciphers: [] }, keys, store)
     expect(empty.organizations[0]?.trust).toEqual({ status: "unverified", reason: "no-data" })
-    expect(store.entries.size).toBe(0)
+    expect((await store.record(keys.pinKey))?.pin).toBeNull()
+  })
+
+  it("keeps trust when the server changes the account's user id, and flags organizations that come and go", async () => {
+    const { sync, keys } = await fixture()
+    const store = memoryStore()
+    await decryptVault(sync, keys, store)
+    const namespace = await trustNamespace(keys.pinKey)
+    const book = store.load(namespace)!
+    store.save(namespace, { orgs: { org: { ...book.orgs.org!, confirmed: "compared" } } })
+
+    const renamed = await decryptVault({ ...sync, profile: { ...sync.profile, id: "someone-else" } }, keys, store)
+    expect(renamed.organizations[0]).toMatchObject({ trust: { status: "trusted" }, confirmed: "compared" })
+    expect([...store.data.keys()]).toEqual([`org-trust:${namespace}`])
+
+    // The real organization hidden, an impostor with its name (and a key of the server's) shown instead.
+    const impostor = await decryptVault(
+      {
+        ...sync,
+        profile: {
+          ...sync.profile,
+          organizations: [{ ...sync.profile.organizations[0]!, id: "impostor", name: "polinetwork" }],
+        },
+        collections: [],
+        ciphers: sync.ciphers.filter((cipher) => !cipher.organizationId),
+      },
+      keys,
+      store
+    )
+    expect(impostor.organizations[0]).toMatchObject({ id: "impostor", isNew: true, lookalike: true, confirmed: null })
+    expect(impostor.departedOrganizations).toEqual([{ id: "org", name: "PoliNetwork" }])
   })
 
   it("marks an item it can't decrypt instead of failing the vault", async () => {

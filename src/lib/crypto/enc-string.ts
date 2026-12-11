@@ -1,3 +1,4 @@
+import { accountFingerprint } from "./account-fingerprint"
 import { type Bytes, base64ToBytes, bytesToBase64, bytesToUtf8, concatBytes, utf8ToBytes } from "./encoding"
 import type { SymmetricKey } from "./symmetric-key"
 
@@ -125,6 +126,11 @@ export class PrivateKey {
       this.#imported.set(hash, key)
     }
     return key
+  }
+
+  /** The account's fingerprint phrase (`account-fingerprint.ts`), from the public half of this key. */
+  fingerprint(userId: string): Promise<string[]> {
+    return accountFingerprint(userId, this.#der)
   }
 
   async decrypt(value: string): Promise<Bytes> {

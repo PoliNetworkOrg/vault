@@ -235,8 +235,11 @@ export function serializeHistoryFile(itemId: string, versions: HistoryVersion[])
 // Retention and merging
 
 const time = (value: string) => Date.parse(value)
+/** By when the version was replaced; two edits in the same millisecond by the revision they replaced. */
 const newestFirst = (a: HistoryVersion, b: HistoryVersion) =>
-  time(b.replacedAt) - time(a.replacedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  time(b.replacedAt) - time(a.replacedAt) ||
+  time(b.revisionDate) - time(a.revisionDate) ||
+  (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
 /** Versions from several files (after concurrent edits, or an interrupted save) as one list, newest first. */
 export function mergeVersions(...lists: HistoryVersion[][]): HistoryVersion[] {

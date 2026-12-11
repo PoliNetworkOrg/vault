@@ -7,8 +7,11 @@ See [README.md](README.md) for what the client does, how to run it and the proje
 - **Nothing secret leaves the browser.** The master password, the master key and every decrypted key or value stay in
   memory. Only the server's own encrypted values (protected user key, private key) and tokens go to sessionStorage
   (`src/lib/session.ts`); decrypted data lives only in the TanStack Query cache, which is cleared on lock and sign-out
-  (`src/main.tsx`). localStorage holds only preferences, the last filter (ids, no names) and organization key pins
-  (HMACs that reveal nothing about the keys). Never persist decrypted data, add a query persister, or log values.
+  (`src/main.tsx`). localStorage holds only preferences, the last filter (ids, no names) and the organization trust
+  book (`src/lib/vault/org-trust-store.ts`): per organization id, a key pin (an HMAC that reveals nothing about the
+  key), this device's write confirmation ("compared" or "not-compared"), what this device has seen of it, and its name
+  as a type 2 EncString under the user key, never in clear.
+  Never persist decrypted data, add a query persister, or log values.
   Two short-lived sessionStorage exceptions, neither vault data: a single sign-on's state and PKCE verifier until its
   answer arrives (`src/lib/sso.ts`), and an organization invitation link until it is accepted (`src/lib/invite.ts`).
 - **Single sign-on authenticates, it doesn't unlock.** The vault is still opened with the master password, locally.
@@ -31,16 +34,55 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   encrypted as a type 2 EncString with a fresh IV (`encryptString`), never type 0.
 - **Writes into organizations only through the guardrail.** Every write that encrypts under an organization key
   (creating an item there, moving a personal item in, editing an organization's item, and with an edit its version
-  history file, every restore and every Undo) gets the key from `orgWriteKey`
-  (`src/lib/vault/org-guard.ts`), never by unwrapping `profile.organizations[].key` itself. The server knows each
-  account's public key and could hand out an organization key of its own choosing, so the key is pinned per device on
-  first sight (`HMAC-SHA256(pinKey, orgId || orgKey)` in localStorage, `pinKey` derived from the user key with HKDF,
-  `src/lib/vault/org-trust.ts`) and checked again at every write. A key that differs from the pin blocks every write
-  to that organization, collection changes included, until the user deliberately trusts it; a key that doesn't open
-  the organization's existing data is "unverified" and each write asks first. Only a key that passed those checks is
-  pinned without asking. The organization and collections of a write come from the user's explicit choice in the
-  form, or from the stored item, never from decrypted or other untrusted data. Moving an item out of an organization
-  is not supported.
+  history file, every restore and every Undo) and every collection change (`updateItemCollections`) gets the key from
+  `orgWriteKey` (`src/lib/vault/org-guard.ts`), never by unwrapping `profile.organizations[].key` itself. The server
+  knows each account's public key and could hand out an organization key of its own choosing, so each device keeps a
+  trust book (`src/lib/vault/org-trust.ts`, `org-trust-store.ts`):
+  - **Namespaced by a value the server can't choose.** The book's storage key is
+    `org-trust:` + base64url(`HMAC-SHA256(pinKey, "pnvault org-trust namespace v1")`), with `pinKey` derived from the
+    user key with HKDF. Never key trust records by `profile.id`, the email or anything else from the server. Records
+    from the old per-user-id layout are migrated once.
+  - **Pins detect changes, they don't grant trust.** A key that passes the shape checks is pinned on read
+    (`HMAC-SHA256(pinKey, orgId || orgKey)`). A key that differs from the pin blocks every write to that organization
+    until the user deliberately trusts it (the next write then asks again).
+  - **The first write asks, always.** Until this device has a write confirmation for the pinned key, `orgWriteKey`
+    awaits the confirmer that `OrgWriteConfirmHost` registers: it names the organization, shows its fingerprint phrase
+    and asks to compare it. "I've compared it" records "compared"; "Save without comparing" records "not-compared" and
+    the nudge stays; Cancel sends nothing (`WriteCancelledError`). With no confirmer registered, the write is refused.
+    A key that doesn't open the organization's existing data, or that has none, is "unverified": it is pinned only once
+    compared, so until then every write asks. A missing record (cleared storage, another browser) is a first sighting:
+    never trusted, always asked.
+  - **Organizations are tracked by id.** An organization that disappears from the sync is reported (never silently
+    forgotten); a new id whose name matches (NFKC, case and spaces folded) one the book already knew is a look-alike
+    and every write to it is blocked until the user reviews it. A new organization on a device that already knew
+    others gets a notice. None of this blocks reading.
+  - **Routing never guesses.** New items default to the organization or collection the user is viewing; elsewhere to
+    the personal vault, or, under the personal-ownership policy, to an organization only when exactly one is confirmed
+    on this device (`defaultOwner`); otherwise the form asks the user to choose. Never default to `targets[0]`, never
+    fall back to the personal vault when an organization was required. The organization and
+    collections of a write come from the user's explicit choice in the form, or from the stored item, never from
+    decrypted or other untrusted data. Moving an item out of an organization is not supported.
+- **Every item gets a key of its own.** New items, items moved into an organization and keyless items on their next
+  edit get a 64-byte item key from `crypto.getRandomValues`, wrapped as a type 2 EncString under the owner's key (the
+  user key, or the organization key from `orgWriteKey`) by `newItemKey` (`src/lib/vault/item-key.ts`); only 64-byte
+  item keys are accepted. Gate: the server's `/api/config` version is 2024.2.0 or later (`itemKeysEnabled`, as the
+  Bitwarden clients check it); if it can't be read, write without item keys, never guess. Re-keying an item
+  (`rekeyItem`) re-encrypts the whole encrypted item as the server sent it, computes URI checksums again (Bitwarden
+  clients drop URIs whose checksum doesn't match on items with a key), and re-wraps every attachment in the same
+  request (`attachments2`); an attachment without a key of its own or a value that doesn't open refuses the move into
+  an organization, and makes an edit go ahead without migrating. A migrating edit keeps the history order below, with
+  the new history file uploaded under the new item key.
+- **The fingerprint compares, it doesn't decide.** Each organization's key has a phrase (`orgFingerprint`,
+  `src/lib/crypto/fingerprint.ts`: HKDF-SHA256 over the key, bound to the organization id, mapped without modulo bias
+  onto the EFF large wordlist; the algorithm is versioned and documented in the README). Changing it changes every
+  member's phrase: bump the label's version. Marking a key compared (`markOrgKeyCompared`, `src/lib/vault/org-trust.ts`)
+  only applies to the pin shown, refuses a changed key, and pins an unverified key, since the user compared it out of
+  band. The nudge never blocks reading or writing. The wordlist is loaded lazily and must stay out of the main bundle.
+- **The account fingerprint matches Bitwarden's, byte for byte.** "Your fingerprint phrase" in Settings
+  (`src/lib/crypto/account-fingerprint.ts`) is what an admin compares before confirming a member, in any Bitwarden
+  client: `HKDF-Expand(SHA-256(spki), utf8(userId), 32)`, five EFF words. The public key is derived from the decrypted
+  private key, never taken from the server; the user id is the access token's `sub` (`getUserId`). Keep the
+  known-answer test against the stock CLI passing.
 - **History is an edit's companion, never a side door.** Version history is an encrypted attachment on the item,
   under the key that encrypts the item's edits (`keyFor` in `src/lib/vault/mutations.ts`, so through the guardrail for
   organizations). Keep the order in `updateItem`: upload the new history file, send the edit, then delete the old

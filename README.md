@@ -36,7 +36,12 @@ same model:
 - Copied values are cleared from the clipboard after a delay (1 minute by default, adjustable per browser in
   Settings) and when the vault locks.
 - A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts.
-- Items from organizations, including items with their own cipher key.
+- Items from organizations, including items with their own cipher key. Items this client creates, moves into an
+  organization or edits get a key of their own, as the current Bitwarden clients do: see
+  [Item keys](#item-keys).
+- A fingerprint phrase for each organization's key, six words to compare with another member, with a per-device mark
+  once compared, asked for before the first save to an organization on each device, and the account's own fingerprint
+  phrase, as every Bitwarden client shows it: see [Organization key fingerprints](#organization-key-fingerprints).
 - Writes into organizations: create an item in an organization's collections, move a personal item into an
   organization (every value encrypted again under its key, attachments and version history included), and change an item's collections,
   as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
@@ -78,6 +83,81 @@ What this client can bring back, and what it can't:
   moved into an organization keeps its versions.
 - **Items deleted forever** are erased from the server with their attachments, history included. Only a backup of the
   server's database (and its attachments folder) can bring them back.
+
+## Item keys
+
+Every item this client writes gets a key of its own, the way the current Bitwarden clients write items (cipher key
+encryption, server version 2024.2.0 and later):
+
+- A new item, personal or in an organization, gets 64 random bytes from `crypto.getRandomValues`, wrapped as a type 2
+  EncString (AES-256-CBC with a fresh IV, HMAC-SHA256) under the key of its owner: the user key, or the
+  organization's key through the guardrail. Its values, attachment keys and version history are encrypted under it.
+- Moving a personal item into an organization gives it a fresh item key, wrapped under the organization's key, and
+  encrypts every value again under it: passkeys, password history, linked and custom fields, URI checksums, attachment
+  keys and file names, and the version history file. Anything that can't be carried over faithfully (an attachment
+  without a key of its own, a value that doesn't open) stops the move with a message instead of losing data.
+- Editing an item without a key gives it one, as current Bitwarden clients do: the edit is built as usual, then the
+  whole item is encrypted again under a new key (URI checksums computed again), its attachments are re-wrapped in the
+  same request, and the new version history file is uploaded under the new key before the edit is sent. An item that
+  can't be carried over faithfully is edited without a key, as before.
+- The gate is the server's reported version (`/api/config`, 2024.2.0 or later, as the Bitwarden clients check it).
+  If it can't be read, items are written without a key of their own, which every server and client still reads.
+
+## Organization key fingerprints
+
+The server hands each member the organization's key, wrapped to the member's public key, and the server chooses
+which public key that is. A member can't tell from the key alone that it's the one the other members have, so the
+client shows a phrase derived from it, to compare with another member in person or over a channel they trust. A
+matching phrase means the same key. The phrase is in the organization's info dialog (the fingerprint button next to
+the organization in the sidebar, or Settings → Organizations). Once compared, "I've compared it" stores a mark on this
+device, inside the organization's key pin, so a different key resets it. Until then the sidebar and the list header
+show a small "Key not compared yet", which never blocks reading.
+
+The phrase, version 1 (`src/lib/crypto/fingerprint.ts`):
+
+1. `salt = SHA-256(UTF-8("pnvault org fingerprint v1"))`, `info = UTF-8(lowercase(organization id))`.
+2. `okm = HKDF-SHA256(ikm = the 64-byte organization key, salt, info, length = 128 bytes)`.
+3. Read `okm` as big-endian 16-bit numbers. Skip any number of 62208 (8 × 7776) or more, map the others to
+   `number mod 7776`, which is uniform over the list, and take those words from the
+   [EFF large wordlist](https://www.eff.org/dice) (7776 words) until there are 6. Join them with `-`.
+
+Six words carry 77.5 bits. A server that doesn't know the real key can only guess at a phrase; one that learns a
+member's phrase would need a key whose phrase matches it, about 2^77 HKDF evaluations. The phrase depends only on the
+key and the organization id, so every member sees the same words, and they reveal nothing usable about the key.
+
+### Organization trust on each device
+
+Each device keeps a small trust book in localStorage (`src/lib/vault/org-trust.ts`, `org-trust-store.ts`), stored
+under `org-trust:` followed by an HMAC of a fixed label under a key derived from the user key. The server can't
+choose or predict that name, so a server that changes the account's id or email can't hand the device a fresh,
+empty book. Per organization id it holds the key's pin (an HMAC), this device's write confirmation, whether the
+organization is new or gone, and the organization's name encrypted under the user key.
+
+- **The first save to an organization asks.** Creating, moving in, editing, changing collections, restoring a version
+  or Undo: the first one on a device shows the organization's name and fingerprint phrase and asks to compare it with
+  another member. "I've compared it" marks the key compared; "Save without comparing" goes ahead and keeps the nudge;
+  Cancel saves nothing. A key this device can't check against the organization's existing data asks at every save
+  until it is compared. If the book is cleared (by the browser, the user or a `Clear-Site-Data` header), the next save
+  asks again: a missing record is never trusted.
+- **A changed key blocks saving** to that organization until the user, after checking with an owner, trusts the new
+  key. The next save then shows the new phrase.
+- **A look-alike organization blocks saving.** A new organization with the name of one this device already knew
+  (compared without case, extra spaces or Unicode compatibility differences) could be a tampered server's copy, made to
+  collect what members save. Saving to it is blocked until the user reviews it. Homoglyphs from other scripts are not
+  caught: the phrase is the real check.
+- **Comings and goings are reported.** An organization that disappears from the sync, and a new one on a device that
+  already knew others, each get a notice above the list. Neither blocks reading.
+- **No silent routing.** Under the personal-ownership policy, a new item goes to an organization by default only when
+  exactly one is confirmed on this device; otherwise the form asks where to save it.
+
+### Account fingerprint
+
+Settings → "Your fingerprint phrase" shows the phrase an admin compares before confirming a new member, the same one
+every Bitwarden client shows (`src/lib/crypto/account-fingerprint.ts`): the public key is derived from the decrypted
+private key (never taken from the server), then `HKDF-Expand(SHA-256(spki), info = UTF-8(user id), 32 bytes)` is read
+as a big-endian number and turned into five words of the same EFF large wordlist, `mod 7776` from the least
+significant end, joined with `-`. The user id is the access token's `sub`. A known-answer test checks it against
+`bw get fingerprint me` from the official Bitwarden CLI.
 
 ## Development
 
@@ -215,5 +295,9 @@ UI rules, tokens and components are in [docs/design.md](docs/design.md).
 ## License
 
 [GNU General Public License v3.0](LICENSE).
+
+The fingerprint wordlist (`src/lib/crypto/eff-large-wordlist.txt`) is the
+[EFF large wordlist](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases) by the Electronic
+Frontier Foundation, words only, under [CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/).
 
 This project is not affiliated with Bitwarden, Inc. or the Vaultwarden project.

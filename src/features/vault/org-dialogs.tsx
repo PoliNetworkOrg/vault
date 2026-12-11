@@ -9,11 +9,11 @@ import { errorMessage } from "@/lib/errors"
 import { toast } from "@/lib/toast"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
 import { storeCipher } from "@/lib/vault/mutations"
+import { WriteCancelledError } from "@/lib/vault/org-trust"
 import { shareItem, updateItemCollections } from "@/lib/vault/org-writes"
-import { keyAllowsWrites, targetOrganizations, writableCollections } from "@/lib/vault/organizations"
+import { confirmedHere, keyAllowsWrites, targetOrganizations, writableCollections } from "@/lib/vault/organizations"
 
 import { CollectionPicker } from "./collection-picker"
-import { WriteCancelledError, useGuardedWrite } from "./org-key"
 
 const defaultCollections = (vault: Vault, organizationId: string) => {
   const writable = writableCollections(vault, organizationId)
@@ -39,9 +39,13 @@ export function ShareDialog({
   preferredOrganizationId?: string | null
 }) {
   const queryClient = useQueryClient()
-  const guarded = useGuardedWrite(vault)
   const targets = targetOrganizations(vault)
-  const initial = targets.find((organization) => organization.id === preferredOrganizationId) ?? targets[0]
+  // The organization being looked at, else the only one there is or the only one confirmed on this device; with
+  // several and no clear choice, the user picks (never the first by name, which the server controls).
+  const confirmed = targets.filter(confirmedHere)
+  const initial =
+    targets.find((organization) => organization.id === preferredOrganizationId) ??
+    (targets.length === 1 ? targets[0] : confirmed.length === 1 ? confirmed[0] : undefined)
   const [organizationId, setOrganizationId] = useState(initial?.id ?? "")
   const [collectionIds, setCollectionIds] = useState(() => (initial ? defaultCollections(vault, initial.id) : []))
   const [submitted, setSubmitted] = useState(false)
@@ -49,6 +53,7 @@ export function ShareDialog({
   const [error, setError] = useState<string | null>(null)
   const organization = targets.find((candidate) => candidate.id === organizationId)
   const collectionError = submitted && collectionIds.length === 0 ? "Choose at least one collection." : null
+  const organizationError = submitted && !organization ? "Choose an organization." : null
   const blocked = organization && !keyAllowsWrites(organization)
 
   async function submit() {
@@ -57,7 +62,7 @@ export function ShareDialog({
     setPending(true)
     setError(null)
     try {
-      const cipher = await guarded.run(() => shareItem(item, vault, { organizationId, collectionIds }))
+      const cipher = await shareItem(item, vault, { organizationId, collectionIds })
       await storeCipher(queryClient, cipher)
       toast({ title: `Item moved to ${organization.name}.` })
       onClose()
@@ -101,11 +106,17 @@ export function ShareDialog({
             <SelectField
               label="Organization"
               value={organizationId}
+              error={organizationError}
               onChange={(event) => {
                 setOrganizationId(event.target.value)
                 setCollectionIds(defaultCollections(vault, event.target.value))
               }}
             >
+              {!organization && (
+                <option value="" disabled>
+                  Choose an organization
+                </option>
+              )}
               {targets.map((target) => (
                 <option key={target.id} value={target.id}>
                   {target.name}
@@ -122,8 +133,10 @@ export function ShareDialog({
           )}
           {blocked && (
             <p role="alert" className="rounded-pn-4 bg-danger-bg px-3 py-2 text-[13px] text-danger">
-              {organization.name}'s key changed since this device last saw it, so nothing can be saved there. Review it
-              from the warning above the list.
+              {organization.lookalike
+                ? `${organization.name} has the name of an organization this device already knew, so nothing can be saved there.`
+                : `${organization.name}'s key changed since this device last saw it, so nothing can be saved there.`}{" "}
+              Review it from the warning above the list.
             </p>
           )}
           {organization && (
@@ -150,7 +163,6 @@ export function ShareDialog({
           </DialogActions>
         </form>
       </Dialog>
-      {guarded.dialog}
     </>
   )
 }

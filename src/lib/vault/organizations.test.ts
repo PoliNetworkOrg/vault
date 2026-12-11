@@ -6,10 +6,12 @@ import type { Vault, VaultCollection, VaultItem, VaultOrganization } from "./dec
 import { filterCounts, matchesFilter } from "./filter"
 import {
   collectionTree,
+  confirmedHere,
   defaultOwner,
   flattenTree,
   itemAccess,
   itemLocation,
+  keyAllowsWrites,
   personalOwnershipRestricted,
   writableCollections,
 } from "./organizations"
@@ -30,6 +32,10 @@ const organization = (role: number | null, id = "org"): VaultOrganization => ({
   role,
   evidence: { verified: 1, failed: 0 },
   trust: { status: "trusted" },
+  compared: false,
+  confirmed: null,
+  isNew: false,
+  lookalike: false,
 })
 
 function item(id: string, overrides: Partial<VaultItem> = {}): VaultItem {
@@ -147,13 +153,64 @@ describe("personal ownership policy", () => {
     expect(defaultOwner(free, "collection:social")).toEqual({ organizationId: "org", collectionIds: [] })
     expect(defaultOwner(free, "org:org")).toEqual({ organizationId: "org", collectionIds: [] })
 
-    expect(defaultOwner(bound, "all")).toEqual({ organizationId: "org", collectionIds: [] })
-    expect(defaultOwner(bound, "my-vault")).toEqual({ organizationId: "org", collectionIds: [] })
-    expect(defaultOwner({ ...bound, collections: [collection("only", "Only")] }, "all")).toEqual({
+    // The policy names no organization of its own: with none confirmed on this device, the user chooses.
+    expect(defaultOwner(bound, "all")).toEqual({ organizationId: undefined, collectionIds: [] })
+    expect(defaultOwner(bound, "my-vault")).toEqual({ organizationId: undefined, collectionIds: [] })
+    const confirmed = {
+      ...bound,
+      organizations: [{ ...organization(OrganizationRole.User), confirmed: "compared" as const }],
+    }
+    expect(defaultOwner(confirmed, "all")).toEqual({ organizationId: "org", collectionIds: [] })
+    expect(defaultOwner({ ...confirmed, collections: [collection("only", "Only")] }, "all")).toEqual({
       organizationId: "org",
       collectionIds: ["only"],
     })
     expect(defaultOwner({ ...bound, collections: [collection("ro", "RO", { readOnly: true })] }, "all")).toBeNull()
+  })
+
+  it("never routes a policy-bound item to an organization the user hasn't confirmed alone", () => {
+    const org = (id: string, fields: Partial<VaultOrganization> = {}) => ({
+      ...organization(OrganizationRole.User, id),
+      ...fields,
+    })
+    const writable = [collection("a", "A"), { ...collection("b", "B"), organizationId: "other" }]
+    const policies = [policy, { ...policy, organizationId: "other" }]
+    const owner = (organizations: VaultOrganization[]) =>
+      defaultOwner({ organizations, collections: writable, policies }, "all")
+
+    // Two organizations, neither confirmed: no default, whichever name sorts first.
+    expect(owner([org("org"), org("other")])?.organizationId).toBeUndefined()
+    // Exactly one confirmed: that one, compared or not.
+    expect(owner([org("org"), org("other", { confirmed: "not-compared" })])).toEqual({
+      organizationId: "other",
+      collectionIds: ["b"],
+    })
+    // Both confirmed: the user chooses.
+    expect(
+      owner([org("org", { confirmed: "compared" }), org("other", { confirmed: "compared" })])?.organizationId
+    ).toBeUndefined()
+    // A confirmation doesn't count for a look-alike or a changed key.
+    expect(
+      owner([org("org", { confirmed: "compared", lookalike: true }), org("other")])?.organizationId
+    ).toBeUndefined()
+    expect(
+      owner([org("org", { confirmed: "compared", trust: { status: "changed" } }), org("other")])?.organizationId
+    ).toBeUndefined()
+    // The scope being looked at still wins: the user chose it.
+    expect(
+      defaultOwner({ organizations: [org("org"), org("other")], collections: writable, policies }, "org:other")
+    ).toEqual({ organizationId: "other", collectionIds: ["b"] })
+  })
+
+  it("doesn't allow writes to a look-alike, and counts only usable confirmed organizations", () => {
+    const base = organization(OrganizationRole.User)
+    expect(keyAllowsWrites(base)).toBe(true)
+    expect(keyAllowsWrites({ ...base, trust: { status: "unverified", reason: "no-data" } })).toBe(true)
+    expect(keyAllowsWrites({ ...base, lookalike: true })).toBe(false)
+    expect(keyAllowsWrites({ ...base, trust: { status: "changed" } })).toBe(false)
+    expect(confirmedHere(base)).toBe(false)
+    expect(confirmedHere({ ...base, confirmed: "not-compared" })).toBe(true)
+    expect(confirmedHere({ ...base, confirmed: "compared", trust: { status: "unavailable" } })).toBe(false)
   })
 })
 

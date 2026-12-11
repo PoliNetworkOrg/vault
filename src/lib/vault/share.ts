@@ -1,15 +1,18 @@
 import type { Cipher } from "@/lib/api/types"
-import { DecryptionError, EncType, decryptBytes, encryptBytes, parseEncString } from "@/lib/crypto/enc-string"
-import type { SymmetricKey } from "@/lib/crypto/symmetric-key"
-import { UserFacingError } from "@/lib/user-error"
+import { DecryptionError, decryptBytes, encryptBytes } from "@/lib/crypto/enc-string"
+import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 
+import {
+  type NewItemKey,
+  ShareRefusedError,
+  reencryptTree,
+  reencryptor,
+  rekeyItem,
+  rewrapAttachments,
+} from "./item-key"
 import { type CipherRequest, responseOnly } from "./payload"
 
-/** Moving the item would lose part of it, so it isn't moved. The message says why, without any value. */
-export class ShareRefusedError extends UserFacingError {}
-
-/** A serialized EncString: `<type>.<base64>` parts joined by `|`. Dates, numbers and ids never look like this. */
-const ENC_STRING = /^\d+\.[A-Za-z0-9+/]+={0,2}(\|[A-Za-z0-9+/]+={0,2})*$/
+export { ShareRefusedError }
 
 export interface ShareRequest {
   cipher: CipherRequest
@@ -26,6 +29,12 @@ export interface BuildShareOptions {
   organizationId: string
   collectionIds: string[]
   userId: string
+  /**
+   * A fresh item key wrapped under `orgKey` (`newItemKey`), when the server stores item keys (`itemKeysEnabled`).
+   * Null on older servers: the item is moved as before, its values under the organization key, or its existing item
+   * key wrapped again.
+   */
+  itemKey: NewItemKey | null
 }
 
 /**
@@ -33,16 +42,18 @@ export interface BuildShareOptions {
  * it starts from the item as the server sent it, so everything the client doesn't model is kept; unlike an edit, the
  * key changes, so every encrypted value is encrypted again under the new one:
  *
- * - An item with its own key (cipher key encryption) keeps every value as it is: only its key is wrapped again,
- *   under the organization key. Attachments are encrypted under the item key too and stay as they are.
- * - Otherwise every EncString in the item, wherever it is (passkeys, password history, URI checksums and fields from
- *   newer servers included), is decrypted with the user key (MAC verified) and encrypted under the organization key
- *   with a fresh IV. Attachment keys and names are wrapped again through `attachments2`; their files are encrypted
- *   with their own key and don't change. An attachment from before attachment keys can't be moved without uploading
- *   it again, so such an item is refused.
+ * - With `itemKey` (every server that stores item keys): the item gets a new item key, wrapped under the
+ *   organization key. Every EncString in the item, wherever it is (passkeys, password history, URI checksums, linked
+ *   fields and fields from newer servers included), is decrypted with the key that encrypts it now (its old item key,
+ *   else the user key; MAC verified) and encrypted under the new item key with a fresh IV. Attachment keys and names,
+ *   the version history file's included, are wrapped again through `attachments2`; their files are encrypted with
+ *   their own key and don't change. An item that had no key gets its URI checksums computed again (`rekeyItem`).
+ * - Without (older servers): an item with its own key keeps every value and only has its key wrapped again; any
+ *   other item has every value re-encrypted under the organization key, attachments as above.
  *
- * Anything that can't be re-encrypted (a value that doesn't open with the user key, an asymmetric value) refuses the
- * whole move rather than send an item the organization can't read.
+ * An attachment from before attachment keys can't be moved without uploading it again, so such an item is refused.
+ * Anything that can't be re-encrypted (a value that doesn't open, an asymmetric value) refuses the whole move rather
+ * than send an item the organization can't read.
  */
 export async function buildShareRequest({
   cipher,
@@ -51,63 +62,45 @@ export async function buildShareRequest({
   organizationId,
   collectionIds,
   userId,
+  itemKey,
 }: BuildShareOptions): Promise<ShareRequest> {
   if (cipher.organizationId) throw new ShareRefusedError("This item already belongs to an organization.")
   if (cipher.deletedDate) throw new ShareRefusedError("Restore the item from the trash before moving it.")
   if (collectionIds.length === 0) throw new ShareRefusedError("Choose at least one collection.")
 
-  const reencrypt = async (value: string): Promise<string> => {
-    const parsed = parseEncString(value)
-    if (parsed.type !== EncType.AesCbc256HmacSha256 && parsed.type !== EncType.AesCbc256) {
-      throw new ShareRefusedError("This item holds a value this app can't move. Move it with another Bitwarden app.")
-    }
-    try {
-      return await encryptBytes(await decryptBytes(value, userKey), orgKey)
-    } catch (error) {
-      if (error instanceof DecryptionError) {
-        console.error(error)
-        throw new ShareRefusedError("Part of this item can't be opened with your key, so moving it would lose it.")
-      }
-      throw error
-    }
-  }
-
   const base: Record<string, unknown> = Object.fromEntries(
     Object.entries(cipher).filter(([field]) => !responseOnly.has(field))
   )
-  let body: Record<string, unknown>
   const attachments = cipher.attachments ?? []
 
+  let oldItemKey: { raw: Uint8Array<ArrayBuffer>; key: SymmetricKey } | null = null
   if (cipher.key) {
-    const itemKey = await decryptBytes(cipher.key, userKey).catch((error: unknown) => {
+    const raw = await decryptBytes(cipher.key, userKey).catch((error: unknown) => {
       if (error instanceof DecryptionError) {
         console.error(error)
         throw new ShareRefusedError("This item's key can't be opened with your key, so it can't be moved.")
       }
       throw error
     })
-    if (itemKey.length !== 64) throw new ShareRefusedError("This item's key has an unexpected size.")
-    body = { ...base, key: await encryptBytes(itemKey, orgKey) }
+    if (raw.length !== 64) throw new ShareRefusedError("This item's key has an unexpected size.")
+    oldItemKey = { raw, key: await importAuthenticatedKey(raw) }
+  }
+
+  let body: Record<string, unknown>
+  if (itemKey) {
+    body = await rekeyItem({
+      body: base,
+      attachments,
+      from: oldItemKey?.key ?? userKey,
+      to: itemKey,
+      regenerateChecksums: oldItemKey === null,
+    })
+  } else if (oldItemKey) {
+    body = { ...base, key: await encryptBytes(oldItemKey.raw, orgKey) }
   } else {
-    if (attachments.some((attachment) => !attachment.key)) {
-      throw new ShareRefusedError(
-        "This item has an attachment in an older format that would have to be uploaded again. Download it, " +
-          "remove it from the item, move the item, then attach it again."
-      )
-    }
+    const reencrypt = reencryptor(userKey, orgKey)
     body = (await reencryptTree(base, reencrypt)) as Record<string, unknown>
-    if (attachments.length > 0) {
-      const rewrapped = await Promise.all(
-        attachments.map(async (attachment) => [
-          attachment.id,
-          {
-            fileName: attachment.fileName ? await reencrypt(attachment.fileName) : null,
-            key: await reencrypt(attachment.key as string),
-          },
-        ])
-      )
-      body.attachments2 = Object.fromEntries(rewrapped)
-    }
+    if (attachments.length > 0) body.attachments2 = await rewrapAttachments(attachments, reencrypt)
   }
 
   return {
@@ -123,17 +116,4 @@ export async function buildShareRequest({
     },
     collectionIds,
   }
-}
-
-/** Every string in `value` that is an EncString, re-encrypted; everything else as it was. */
-async function reencryptTree(value: unknown, reencrypt: (value: string) => Promise<string>): Promise<unknown> {
-  if (typeof value === "string") return ENC_STRING.test(value) ? reencrypt(value) : value
-  if (Array.isArray(value)) return Promise.all(value.map((entry) => reencryptTree(entry, reencrypt)))
-  if (value !== null && typeof value === "object") {
-    const entries = await Promise.all(
-      Object.entries(value).map(async ([key, entry]) => [key, await reencryptTree(entry, reencrypt)] as const)
-    )
-    return Object.fromEntries(entries)
-  }
-  return value
 }

@@ -49,7 +49,7 @@ export interface BuildRequestOptions {
   draft: ItemDraft
   /** The item as the server sent it and as it was decrypted into the form; null when creating an item. */
   existing: { cipher: Cipher; original: ItemDraft } | null
-  /** The key that decrypts the item: its cipher key if it has one, else its owner's key. */
+  /** The key that encrypts the item's values: its item key if it has one (or gets one), else its owner's key. */
   key: SymmetricKey
   /** The account the item is encrypted for. Vaultwarden refuses items without it. */
   userId: string
@@ -59,6 +59,11 @@ export interface BuildRequestOptions {
    * absent: the personal vault. Ignored for edits, which always keep the stored owner.
    */
   newItemOrganizationId?: string | null
+  /**
+   * Creating only: the new item's own key wrapped under its owner's key (`newItemKey`), with `key` the item key
+   * itself. Absent: the item is encrypted directly under `key`, its owner's key. Edits keep the stored `key`.
+   */
+  wrappedItemKey?: string | null
 }
 
 /**
@@ -75,6 +80,7 @@ export async function buildCipherRequest({
   userId,
   now,
   newItemOrganizationId = null,
+  wrappedItemKey = null,
 }: BuildRequestOptions): Promise<CipherRequest> {
   const cipher = existing?.cipher ?? null
   const original = existing?.original ?? emptyDraft(draft.type)
@@ -104,7 +110,7 @@ export async function buildCipherRequest({
     notes: await value(cipher?.notes, original.notes, draft.notes),
     favorite: draft.favorite,
     reprompt: draft.reprompt ? 1 : 0,
-    key: cipher?.key ?? null,
+    key: cipher ? (cipher.key ?? null) : wrappedItemKey,
     fields: await buildFields(),
     encryptedFor: userId,
   }

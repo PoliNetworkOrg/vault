@@ -2,13 +2,15 @@ import type { QueryClient } from "@tanstack/react-query"
 
 import { ApiError } from "@/lib/api/client"
 import type { Cipher } from "@/lib/api/types"
+import type { SymmetricKey } from "@/lib/crypto/symmetric-key"
 import { authedFetch, getEmail, getKeys } from "@/lib/session"
 
 import { type Vault, type VaultItem, cipherKey, collator, decryptCipher, ownerKey } from "./decrypt"
 import type { ItemDraft } from "./draft"
 import type { PendingHistory } from "./history-store"
+import { ShareRefusedError, itemKeysEnabled, newItemKey, rekeyItem } from "./item-key"
 import { orgWriteKey } from "./org-guard"
-import { buildCipherRequest } from "./payload"
+import { type CipherRequest, buildCipherRequest } from "./payload"
 import { vaultQuery } from "./query"
 import { type ItemSnapshot, sameSnapshot, snapshotFromDraft } from "./snapshot"
 
@@ -30,13 +32,19 @@ const jsonBody = (body: unknown): RequestInit => ({
 })
 
 /**
- * The key that encrypts an existing item's values, resolved from its encrypted form at the moment of writing. An
- * organization's key only through the guardrail (`org-guard.ts`), so a changed or unconfirmed key writes nothing:
- * neither the edit nor its version history file, nor a restore or an Undo, which are edits too.
+ * The keys of an existing item, resolved from its encrypted form at the moment of writing: its owner's key and the
+ * key that encrypts its values (its item key, else the owner's key). An organization's key only through the guardrail
+ * (`org-guard.ts`), so a changed or unconfirmed key writes nothing: neither the edit nor its version history file, nor
+ * a restore or an Undo, which are edits too.
  */
-export async function keyFor(cipher: Cipher, vault: Vault) {
+export async function writeKeysFor(cipher: Cipher, vault: Vault): Promise<{ owner: SymmetricKey; item: SymmetricKey }> {
   const owner = cipher.organizationId ? await orgWriteKey(vault, cipher.organizationId) : getKeys().userKey
-  return cipherKey(cipher, owner)
+  return { owner, item: await cipherKey(cipher, owner) }
+}
+
+/** The key that encrypts an existing item's values, through the guardrail (`writeKeysFor`). */
+export async function keyFor(cipher: Cipher, vault: Vault) {
+  return (await writeKeysFor(cipher, vault)).item
 }
 
 /**
@@ -47,16 +55,48 @@ export async function readKeyFor(cipher: Cipher, vault: Vault) {
   return cipherKey(cipher, await ownerKey(cipher, vault, getKeys()))
 }
 
-/** Creates a personal item. New items are encrypted with the user key (see the PR on cipher key encryption). */
+/** Creates a personal item, under an item key of its own where the server stores them (`item-key.ts`). */
 export async function createItem(draft: ItemDraft, vault: Vault): Promise<Cipher> {
+  const userKey = getKeys().userKey
+  const itemKey = (await itemKeysEnabled()) ? await newItemKey(userKey) : null
   const body = await buildCipherRequest({
     draft,
     existing: null,
-    key: getKeys().userKey,
+    key: itemKey?.key ?? userKey,
+    wrappedItemKey: itemKey?.wrapped ?? null,
     userId: vault.userId,
     now: new Date(),
   })
   return authedFetch<Cipher>("/api/ciphers", { method: "POST", ...jsonBody(body) })
+}
+
+/**
+ * An item without a key of its own gets one with its next edit, as current Bitwarden clients do: the whole edit
+ * (built under the owner's key) is encrypted again under a new item key wrapped under `owner`, attachments' keys and
+ * names (the old history files included) re-wrapped, URI checksums computed again (`rekeyItem`). `attachments` are
+ * the item's as the server listed them just now. If anything can't be re-encrypted faithfully the edit goes ahead
+ * without the migration; null then.
+ */
+async function migrateToItemKey(
+  body: CipherRequest,
+  attachments: Cipher["attachments"],
+  keys: { owner: SymmetricKey; item: SymmetricKey }
+): Promise<{ body: CipherRequest; key: SymmetricKey } | null> {
+  const itemKey = await newItemKey(keys.owner)
+  try {
+    const rekeyed = await rekeyItem({
+      body,
+      attachments: attachments ?? [],
+      from: keys.item,
+      to: itemKey,
+      regenerateChecksums: true,
+    })
+    return { body: { ...body, ...rekeyed, name: rekeyed.name as string }, key: itemKey.key }
+  } catch (error) {
+    if (!(error instanceof ShareRefusedError)) throw error
+    console.error(error)
+    return null
+  }
 }
 
 export interface SavedEdit {
@@ -72,8 +112,10 @@ export interface SavedEdit {
  * Saves an edit, with the item's previous state in its version history. The order is what keeps the history honest:
  *
  * 1. The item's current revision is checked exactly (Vaultwarden itself only refuses a copy more than a second out of
- *    date), so a stale edit stops before anything is written.
- * 2. A new history file with the state being replaced is uploaded (`prepareHistory`). An edit never lands without its
+ *    date), so a stale edit stops before anything is written. The keys come through the guardrail; an item without a
+ *    key of its own is given one with this edit, where the server stores them (`migrateToItemKey`).
+ * 2. A new history file with the state being replaced is uploaded (`prepareHistory`), under the key the item has
+ *    once the edit lands (the new item key, for a migrating edit). An edit never lands without its
  *    version. If the history can't be written (attachments disabled, storage full), the edit still goes ahead and
  *    the caller says so (`history: "failed"`).
  * 3. The edit is sent.
@@ -92,8 +134,22 @@ export async function updateItem(
   const current = await authedFetch<Cipher>(cipherPath(cipher.id))
   if (current.revisionDate !== cipher.revisionDate) throw new ConflictError()
 
-  const key = await keyFor(cipher, vault)
-  const body = await buildCipherRequest({ draft, existing: { cipher, original }, key, userId: vault.userId, now })
+  const keys = await writeKeysFor(cipher, vault)
+  let body = await buildCipherRequest({
+    draft,
+    existing: { cipher, original },
+    key: keys.item,
+    userId: vault.userId,
+    now,
+  })
+  let writeKey = keys.item
+  if (!cipher.key && (await itemKeysEnabled())) {
+    const migrated = await migrateToItemKey(body, current.attachments, keys)
+    if (migrated) {
+      body = migrated.body
+      writeKey = migrated.key
+    }
+  }
 
   const before = snapshotFromDraft(original)
   const changed = !sameSnapshot(before, snapshotFromDraft(draft))
@@ -101,7 +157,14 @@ export async function updateItem(
   if (changed) {
     try {
       const { prepareHistory } = await historyStore()
-      pending = await prepareHistory({ current, key, before, author: { id: vault.userId, email: getEmail() }, now })
+      pending = await prepareHistory({
+        current,
+        key: keys.item,
+        writeKey,
+        before,
+        author: { id: vault.userId, email: getEmail() },
+        now,
+      })
     } catch (error) {
       console.error(error)
     }
