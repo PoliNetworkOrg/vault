@@ -210,6 +210,39 @@ defaults to `false`.
 Either way the build respects Vaultwarden's Content Security Policy: no inline scripts, no `eval`, fonts bundled. The
 image sends a stricter subset of that policy, so a build that works there works under Vaultwarden too.
 
+### Against a malicious server: which mode protects what
+
+The client is built to keep the vault safe from a malicious or compromised Vaultwarden (see [AGENTS.md](AGENTS.md)).
+That holds only when the server can't change the client's code, so the two modes differ:
+
+- **Docker image, on its own host: the protected mode.** The image serves the client's files itself. The server's
+  answers on the proxied paths share the client's origin, so the image strips what would let them act as that origin:
+  service worker script fetches are refused (`Service-Worker: script` → 403); the server's `Content-Security-Policy`,
+  `Service-Worker-Allowed`, `X-Content-Type-Options`, `X-Frame-Options`, `Clear-Site-Data`, `Strict-Transport-Security`
+  and reporting headers (`NEL`, `Report-To`, `Reporting-Endpoints`) are removed; and every proxied answer gets
+  `Content-Security-Policy: default-src 'none'; sandbox; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`
+  and `X-Frame-Options: DENY`, so any HTML the server returns runs with no script, in an opaque origin. The client's
+  own policy adds `worker-src 'none'`. Run it on a host the Vaultwarden administrators don't control, ideally
+  managed by other people.
+- **Served by Vaultwarden (`WEB_VAULT_FOLDER`): no protection against a malicious server.** The server delivers the
+  JavaScript itself and can replace it, so every defence in the client is moot there. Use it only when the server is
+  trusted as much as the client.
+
+Rules for whoever runs the ingress (Traefik, Cloudflare, another nginx) in front of the client's host:
+
+- **Set HSTS there.** Neither the image nor Vaultwarden sends `Strict-Transport-Security`; the image is plain HTTP
+  behind a TLS-terminating ingress. Send `Strict-Transport-Security: max-age=31536000; includeSubDomains` on the
+  client's host (Cloudflare: SSL/TLS → Edge Certificates → HSTS), and preload it once stable.
+- **Proxy the API only through the image.** If the ingress routes `/api`, `/identity`, `/icons`, `/notifications` or
+  `/attachments` on the client's host to Vaultwarden directly, it must apply the same header rules as
+  `docker/nginx/default.conf.template`, or the protection is gone. Don't add a second, laxer route to Vaultwarden on
+  that host.
+
+**Unlock only on the client's host.** Single sign-on goes through the server's own address and back (see below), so
+a malicious server could end a genuine sign-in on a look-alike page of its own that asks for the master password. The
+master password belongs only on the client's known host (`https://vault.example.org`): check the address bar before
+unlocking. A password manager that fills it only on that origin does the checking for you.
+
 ### Single sign-on
 
 Nothing to configure in the client: it asks the server whether single sign-on is on (`/identity/sso/prevalidate`)

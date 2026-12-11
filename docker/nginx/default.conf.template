@@ -23,8 +23,34 @@ server {
 
     # The Vaultwarden API, and attachment downloads (the version history). The admin panel (/admin) is deliberately
     # not proxied.
+    #
+    # These answers share the client's origin, and the client's defences assume a server that may be malicious. So
+    # whatever the server sends here must not be able to act as this origin's code or wipe its storage:
+    # - no service worker script is ever fetched from it (`Service-Worker: script`), so it can't install a worker that
+    #   serves its own client to every later visit;
+    # - its own security headers are replaced: any HTML it returns runs sandboxed, in an opaque origin, with no script;
+    # - `Clear-Site-Data` would wipe the organization key pins and the session from a plain fetch, and origin-wide
+    #   policies (HSTS, network error reporting) are left to the ingress and this file.
+    # JSON, icons, attachment downloads and the notifications WebSocket need none of what is removed. An ingress that
+    # proxies these paths on the client's host itself must apply the same rules (see the README).
     location ~ ^/(api|identity|icons|notifications|attachments)(/|$) {
+        if ($http_service_worker) {
+            return 403;
+        }
         proxy_pass ${VAULTWARDEN_UPSTREAM};
+        proxy_hide_header Content-Security-Policy;
+        proxy_hide_header Content-Security-Policy-Report-Only;
+        proxy_hide_header Service-Worker-Allowed;
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header X-Frame-Options;
+        proxy_hide_header Clear-Site-Data;
+        proxy_hide_header Strict-Transport-Security;
+        proxy_hide_header NEL;
+        proxy_hide_header Report-To;
+        proxy_hide_header Reporting-Endpoints;
+        add_header Content-Security-Policy "default-src 'none'; sandbox; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;

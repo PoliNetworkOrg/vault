@@ -74,7 +74,13 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   `spellCheck={false}`, so typed values reach neither the browser's autofill history nor a spell-checking service.
 - **Same origin only.** The client calls relative paths and is served by Vaultwarden in production. It must stay
   within Vaultwarden's Content Security Policy: no inline scripts or styles injected as scripts, no `eval`, no
-  third-party hosts for scripts, fonts, images or API calls.
+  third-party hosts for scripts, fonts, images or API calls. No workers (`worker-src 'none'` in the image), and no
+  HTML or script from strings: the image reports Trusted Types violations, and none should appear.
+- **The server's answers never act as the client's origin.** In the image, every proxied path
+  (`docker/nginx/default.conf.template`) refuses service worker script fetches, drops the server's CSP,
+  `Service-Worker-Allowed`, `Clear-Site-Data`, HSTS and reporting headers, and sends a `sandbox` CSP with `nosniff`. A
+  new proxied path goes in the same `location`, under the same rules; never add one without them. The README says
+  which deployment mode this protects.
 - **No production hostnames.** Never write a real Vaultwarden instance's address in code, docs, tests, commits or
   pull requests. Use `vault.example.org` or the local server from `compose.yaml`.
 
