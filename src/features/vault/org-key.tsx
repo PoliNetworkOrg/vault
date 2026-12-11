@@ -363,6 +363,14 @@ export function OrgWriteConfirmHost() {
           answer.current?.(null)
           answer.current = resolve
           setRequest(next)
+        }),
+      // What the guard recorded once it checked the records again, not what the dialog asked: an unverified key saved
+      // to without comparing, or one whose pin went meanwhile, is confirmed for this one write only.
+      ({ organizationId, confirmed }) =>
+        patchOrganization(queryClient, organizationId, {
+          confirmed,
+          compared: confirmed === "compared",
+          ...(confirmed && { trust: { status: "trusted" } }),
         })
     )
     return () => {
@@ -370,17 +378,9 @@ export function OrgWriteConfirmHost() {
       answer.current?.(null)
       answer.current = null
     }
-  }, [])
+  }, [queryClient])
 
   function settle(value: WriteConfirmation | null) {
-    // An unverified key saved to without comparing isn't pinned (`orgKeyForWrite`): its next write asks again.
-    if (request && value && (value === "compared" || !request.unverified)) {
-      patchOrganization(queryClient, request.organizationId, {
-        confirmed: value,
-        compared: value === "compared",
-        trust: { status: "trusted" },
-      })
-    }
     answer.current?.(value)
     answer.current = null
     setRequest(null)

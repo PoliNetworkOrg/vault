@@ -128,6 +128,7 @@ describe("rekeyItem", () => {
     const owner = await importSymmetricKey(new Uint8Array(node.randomBytes(64)))
     const to = await newItemKey(owner)
     const body = {
+      type: 1,
       key: null,
       name: nodeEncrypt("Name", fromRaw),
       login: {
@@ -172,6 +173,7 @@ describe("rekeyItem", () => {
     const to = await newItemKey(await importSymmetricKey(new Uint8Array(node.randomBytes(64))))
     const password = nodeEncrypt("hunter2", fromRaw)
     const body = {
+      type: 1,
       key: null,
       name: nodeEncrypt("Name", fromRaw),
       login: {

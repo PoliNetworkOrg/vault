@@ -1,4 +1,4 @@
-import { type CipherAttachment, CipherType, FieldType, identityFields } from "@/lib/api/types"
+import { type CipherAttachment, CipherType, FieldType, identityFields, isCipherType } from "@/lib/api/types"
 import { DecryptionError, NotTextError, decryptBytes, decryptString } from "@/lib/crypto/enc-string"
 import { type Bytes, bytesToUtf8 } from "@/lib/crypto/encoding"
 import { type SymmetricKey, takeAuthenticatedKey } from "@/lib/crypto/symmetric-key"
@@ -94,11 +94,23 @@ export function ruleAt(path: ItemPath): (typeof movePolicy)[string] | undefined 
   return policyByPath.get(pathKey(path))
 }
 
+/** The type-specific sections and the type each belongs to: a section of another type isn't shown. */
+const sections: ReadonlyMap<string, CipherType> = new Map([
+  ["login", CipherType.Login],
+  ["card", CipherType.Card],
+  ["identity", CipherType.Identity],
+  ["sshKey", CipherType.SshKey],
+])
+
 /**
- * Whether the move, or a migrating edit, may re-encrypt an EncString at `path`: only places the guard classified as
- * shown, checked or replaced. `rekeyItem` refuses anything else, as a second line behind `inspectMove`.
+ * Whether the move, or a migrating edit, may re-encrypt an EncString at `path` of an item of type `type`: only places
+ * the guard classified as shown, checked or replaced, on an item of a type this client shows, and never in another
+ * type's section (`checkStructure`). `rekeyItem` refuses anything else, as a second line behind `inspectMove`.
  */
-export function mayReencryptAt(path: ItemPath): boolean {
+export function mayReencryptAt(path: ItemPath, type: unknown): boolean {
+  if (!isCipherType(type)) return false
+  const section = typeof path[0] === "string" ? sections.get(path[0]) : undefined
+  if (section !== undefined && section !== type) return false
   const rule = ruleAt(path)
   return rule === "shown" || rule === "checked" || rule === "replaced"
 }
@@ -120,14 +132,6 @@ export const ITEM_FIELDS: ReadonlySet<string> = new Set([
   "fields",
   "passwordHistory",
 ])
-
-/** The type-specific sections and the type each belongs to: a section of another type isn't shown. */
-const sections = {
-  login: CipherType.Login,
-  card: CipherType.Card,
-  identity: CipherType.Identity,
-  sshKey: CipherType.SshKey,
-} as const
 
 /** A property name that reads as a path (`.`, `[` or `]`): no Bitwarden item has one, and it only serves confusion. */
 const AMBIGUOUS_NAME = /[.[\]]/
@@ -276,13 +280,19 @@ export async function shareObstacle(
   return (await inspectMove(subject, key, read)).obstacle
 }
 
-/** Passkeys, sections of another type and linked fields' values: places the item view doesn't show. */
+/**
+ * An item of a type this client doesn't show (a newer server's bank account or passport, or any other number),
+ * passkeys, sections of another type and linked fields' values: places the item view doesn't show.
+ */
 function checkStructure(subject: MoveSubject) {
+  if (!isCipherType(subject.type)) {
+    throw new Obstacle(`This item is of a type this app can't show. ${ANOTHER_APP}`)
+  }
   const login = subject.login as { fido2Credentials?: unknown } | null | undefined
   if (Array.isArray(login?.fido2Credentials) && login.fido2Credentials.length > 0) {
     throw new Obstacle(`This item has a passkey, which this app can't show. ${ANOTHER_APP}`)
   }
-  for (const [section, type] of Object.entries(sections)) {
+  for (const [section, type] of sections) {
     if (type === subject.type) continue
     if (encStrings({ [section]: subject[section] }).length > 0) {
       throw new Obstacle(`This item holds data of another item type, which this app doesn't show. ${ANOTHER_APP}`)
@@ -303,7 +313,10 @@ function hasControlCharacters(text: string): boolean {
   return false
 }
 
-/** A line break of any kind: the item's name is one line in every view, so a name holding one is never fully shown. */
+/**
+ * A line break of any kind: every view shows the item's name as one line of text (the pane wraps it, folding line
+ * breaks into spaces; the list truncates it), so a name holding one never shows as it is.
+ */
 const LINE_BREAK = /[\n\r\u0085\u2028\u2029]/
 
 /** What the user calls the place at `path`, for a refusal that says where to look. */
@@ -338,8 +351,9 @@ function placeName(path: ItemPath): string {
  * Every `shown` value of the item, decrypted once with the item's key, MAC verified, and decoded as strict UTF-8
  * text without control characters (other than tab and line breaks), and a name without line breaks. The view decodes
  * for display, so a value that isn't text (the account's private key, another item's key) would be shown as
- * replacement characters, if at all, while the move re-encrypts its bytes; and it shows the name on one line, clamped,
- * so a name with line breaks could carry more than is on screen. Returns the texts by EncString, for `checkValues`.
+ * replacement characters, if at all, while the move re-encrypts its bytes; and it shows the name as one line of text,
+ * folding line breaks into spaces, so a name with them doesn't show as it is. The pane shows the whole name, never
+ * clamped, however long. Returns the texts by EncString, for `checkValues`.
  */
 async function checkShown(subject: MoveSubject, itemKey: SymmetricKey): Promise<Map<string, string>> {
   const places = encStrings(subject).filter(([path]) => ruleAt(path) === "shown")
@@ -351,8 +365,11 @@ async function checkShown(subject: MoveSubject, itemKey: SymmetricKey): Promise<
     let text = decrypted.get(value)
     if (!text) {
       text = decryptString(value, itemKey).catch((error: unknown) => {
-        // Not logged: the error says only that the value isn't text.
-        if (error instanceof NotTextError) throw notText
+        if (error instanceof NotTextError) {
+          // Its message is fixed: it names no value.
+          console.error(error)
+          throw notText
+        }
         throw error
       })
       decrypted.set(value, text)

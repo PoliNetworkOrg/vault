@@ -34,6 +34,14 @@ export const typeLabels: Record<CipherType, { singular: string; plural: string }
   [CipherType.SshKey]: { singular: "SSH key", plural: "SSH keys" },
 }
 
+/** What an item of a type this app doesn't show is called (`VaultItem.unsupported`). */
+export const UNSUPPORTED_LABEL = "Unsupported item"
+
+/** The item's type as the app names it. */
+export function itemTypeLabel(item: Pick<VaultItem, "type" | "unsupported">): string {
+  return item.unsupported ? UNSUPPORTED_LABEL : typeLabels[item.type].singular
+}
+
 export function parseFilter(value: unknown): VaultFilter {
   if (typeof value !== "string") return "all"
   if (value === "favorites" || value === "trash" || value === "my-vault") return value
@@ -191,6 +199,7 @@ export function matchesQuery(item: VaultItem, query: string): boolean {
 
 /** The second line of a list row. */
 export function itemSubtitle(item: VaultItem): string | null {
+  if (item.unsupported) return UNSUPPORTED_LABEL
   switch (item.type) {
     case CipherType.Login:
       return item.login?.username || primaryHost(item)

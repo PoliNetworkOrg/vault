@@ -8,7 +8,7 @@ import { type Cipher, CipherType, FieldType } from "@/lib/api/types"
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { HISTORY_FILE_NAME, serializeHistoryFile } from "./history"
-import { type BuildShareOptions, ShareRefusedError, buildShareRequest as build } from "./share"
+import { type BuildShareOptions, ItemKeyHandoverError, ShareRefusedError, buildShareRequest as build } from "./share"
 import type { AttachmentReader } from "./share-guard"
 import { unrecognisedPlaces } from "./share-guard"
 import { decryptUri } from "./uri-checksum"
@@ -196,19 +196,17 @@ describe("buildShareRequest", () => {
     expect(decrypt(rewrapped.key, orgKey).equals(historyKey)).toBe(true)
   })
 
-  it("on an older server, only wraps the item key again for an item with its own key", async () => {
-    const { userKey, orgKey, user, org } = await keys()
+  it("on an older server, refuses to hand an item's own key to the organization (F-7)", async () => {
+    const { userKey, user, org } = await keys()
     const itemKey = node.randomBytes(64)
     const withKey = { ...personalItem(itemKey), key: encrypt(itemKey, userKey) }
-    const request = await buildShareRequest({ cipher: withKey, userKey: user, orgKey: org, ...options })
-
-    expect(decrypt(request.cipher.key, orgKey).equals(itemKey)).toBe(true)
-    // Every other value keeps its ciphertext: it is encrypted with the item key, which didn't change.
-    expect(request.cipher.name).toBe(withKey.name)
-    expect(request.cipher.login).toEqual(withKey.login)
-    expect(request.cipher.fields).toEqual(withKey.fields)
-    expect(request.cipher.passwordHistory).toEqual(withKey.passwordHistory)
-    expect(request.cipher).not.toHaveProperty("attachments2")
+    // Wrapping the key as it is would give the organization whatever else was ever encrypted under it, unseen.
+    await expect(buildShareRequest({ cipher: withKey, userKey: user, orgKey: org, ...options })).rejects.toThrow(
+      ItemKeyHandoverError
+    )
+    await expect(buildShareRequest({ cipher: withKey, userKey: user, orgKey: org, ...options })).rejects.toThrow(
+      /key of its own/
+    )
   })
 
   it("gives an item without a key a new item key, and every value under it", async () => {

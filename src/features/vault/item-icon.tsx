@@ -1,3 +1,4 @@
+import { FileQuestionMark } from "lucide-react"
 import { useState } from "react"
 
 import { cn } from "@/lib/cn"
@@ -20,7 +21,7 @@ const sizes = {
 export function ItemIcon({ item, size = "md" }: { item: VaultItem; size?: keyof typeof sizes }) {
   const host = iconHost(item)
   const [failed, setFailed] = useState(false)
-  const Icon = typeIcons[item.type]
+  const Icon = item.unsupported ? FileQuestionMark : typeIcons[item.type]
   const classes = sizes[size]
   const favicon = host && !failed
 

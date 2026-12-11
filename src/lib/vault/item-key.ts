@@ -146,28 +146,32 @@ export async function newItemKey(ownerKey: SymmetricKey): Promise<NewItemKey> {
 export class ShareRefusedError extends UserFacingError {}
 
 /**
- * Every string in `value` that is an EncString, re-encrypted; everything else as it was. `path` is where `value` sits
- * in the item, segment by segment (`ItemPath`): an EncString at a place the move guard doesn't let be re-encrypted
- * (`mayReencryptAt`) refuses the whole operation, so nothing the guard didn't classify is ever encrypted under another
- * key, even if a caller skipped the guard.
+ * Every string in `value` that is an EncString, re-encrypted; everything else as it was. `value` is an item of type
+ * `type` (the one its request carries), and `path` where the value being walked sits in it, segment by segment
+ * (`ItemPath`): an EncString at a place the move guard doesn't let be re-encrypted on that type (`mayReencryptAt`: an
+ * unmodelled place, another type's section, any place of an unknown type) refuses the whole operation, so nothing the
+ * guard wouldn't classify is ever encrypted under another key, even if a caller skipped the guard.
  */
 export async function reencryptTree(
   value: unknown,
   reencrypt: (value: string) => Promise<string>,
+  type: unknown,
   path: ItemPath = []
 ): Promise<unknown> {
   if (typeof value === "string") {
     if (!ENC_STRING.test(value)) return value
-    if (!mayReencryptAt(path)) {
+    if (!mayReencryptAt(path, type)) {
       throw new ShareRefusedError(`This item holds encrypted data this app doesn't recognise. ${ANOTHER_APP}`)
     }
     return reencrypt(value)
   }
-  if (Array.isArray(value)) return Promise.all(value.map((entry) => reencryptTree(entry, reencrypt, [...path, ENTRY])))
+  if (Array.isArray(value)) {
+    return Promise.all(value.map((entry) => reencryptTree(entry, reencrypt, type, [...path, ENTRY])))
+  }
   if (value !== null && typeof value === "object") {
     const entries = await Promise.all(
       Object.entries(value).map(
-        async ([key, entry]) => [key, await reencryptTree(entry, reencrypt, [...path, key])] as const
+        async ([key, entry]) => [key, await reencryptTree(entry, reencrypt, type, [...path, key])] as const
       )
     )
     return Object.fromEntries(entries)
@@ -222,6 +226,11 @@ export async function vouchedUris(body: Record<string, unknown>, key: SymmetricK
     const integrity = await Promise.all(
       uris.map(async (entry) => {
         if (!entry || typeof entry !== "object") return "unchecked"
+        const { uri, uriChecksum } = entry as Record<string, unknown>
+        // Anything but text where an EncString belongs is no website: refused, as the move guard refuses it.
+        if ((uri != null && typeof uri !== "string") || (uriChecksum != null && typeof uriChecksum !== "string")) {
+          throw new ShareRefusedError(`This item holds encrypted data this app doesn't recognise. ${ANOTHER_APP}`)
+        }
         try {
           return (await decryptUri(entry as CipherLoginUri, key)).integrity
         } catch (error) {
@@ -277,7 +286,7 @@ export interface RekeyOptions {
 
 /**
  * The item encrypted again under a new item key: every EncString in the body, each at a place the move guard
- * classified (`mayReencryptAt`; an EncString anywhere else refuses), decrypted with `from` (MAC verified) and
+ * classified for the body's `type` (`mayReencryptAt`; an EncString anywhere else refuses), decrypted with `from` (MAC verified) and
  * encrypted under the new key with a fresh IV; attachments' keys and names re-wrapped through `attachments2`; `key` set to the
  * new key wrapped under the owner's key. Websites keep a checksum only if theirs verified under `from`
  * (`vouchedUris`). Anything that can't be re-encrypted refuses the whole operation (`ShareRefusedError`) rather than
@@ -286,7 +295,10 @@ export interface RekeyOptions {
 export async function rekeyItem({ body, attachments, from, to }: RekeyOptions): Promise<Record<string, unknown>> {
   const reencrypt = reencryptor(from, to.key)
   const { key: _previous, attachments2: _attachments2, ...values } = body
-  const rekeyed = (await reencryptTree(await vouchedUris(values, from), reencrypt)) as Record<string, unknown>
+  const rekeyed = (await reencryptTree(await vouchedUris(values, from), reencrypt, body.type)) as Record<
+    string,
+    unknown
+  >
   if (attachments.length > 0) rekeyed.attachments2 = await rewrapAttachments(attachments, to.key)
   return { ...rekeyed, key: to.wrapped }
 }

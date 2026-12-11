@@ -1,4 +1,11 @@
-import { type Cipher, CipherType, type IdentityField, type SyncResponse, identityFields } from "@/lib/api/types"
+import {
+  type Cipher,
+  CipherType,
+  type IdentityField,
+  type SyncResponse,
+  identityFields,
+  isCipherType,
+} from "@/lib/api/types"
 import { decryptBytes, decryptOptional, decryptString } from "@/lib/crypto/enc-string"
 import { type SymmetricKey, importAuthenticatedKey, takeAuthenticatedKey } from "@/lib/crypto/symmetric-key"
 import type { UnlockedKeys } from "@/lib/session"
@@ -25,6 +32,7 @@ export interface VaultField {
 
 export interface VaultItem {
   id: string
+  /** The item's type; for an `unsupported` item, the server's number, which is none of them. */
   type: CipherType
   name: string
   notes: string | null
@@ -45,6 +53,11 @@ export interface VaultItem {
   deletedDate: string | null
   /** The item could not be decrypted; only its id and dates are meaningful. */
   broken: boolean
+  /**
+   * The item is of a type this client doesn't show (a newer server's bank account, driver's license or passport, or
+   * any other number): only its name is decrypted, and nothing can be written to it from here.
+   */
+  unsupported: boolean
   login: {
     username: string | null
     password: string | null
@@ -150,6 +163,8 @@ export async function ownerKey(
 
 export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Promise<VaultItem> {
   const key = await cipherKey(cipher, ownerKey)
+  // A type this client doesn't model: its name says which item it is, and nothing else of it is opened.
+  if (!isCipherType(cipher.type)) return { ...baseItem(cipher), name: await decryptString(cipher.name, key) }
   const text = (value: string | null | undefined) => decryptOptional(value, key)
 
   const [name, notes, login, card, identity, sshKey, fields] = await Promise.all([
@@ -228,6 +243,9 @@ export async function decryptCipher(cipher: Cipher, ownerKey: SymmetricKey): Pro
 }
 
 function baseItem(cipher: Cipher): VaultItem {
+  // An item this client can't show can't be changed from here either: no edit, move, trash or restore.
+  const unsupported = !isCipherType(cipher.type)
+  const canEdit = (cipher.edit ?? true) && !unsupported
   return {
     id: cipher.id,
     type: cipher.type,
@@ -241,12 +259,13 @@ function baseItem(cipher: Cipher): VaultItem {
     // Only an organization withholds passwords: on a personal item the server can't hide a value from its owner, so
     // everything a move hands over is shown (`share-guard.ts`).
     viewPassword: cipher.organizationId ? (cipher.viewPassword ?? true) : true,
-    canEdit: cipher.edit ?? true,
-    canDelete: (cipher.edit ?? true) && cipher.permissions?.delete !== false,
-    canRestore: (cipher.edit ?? true) && cipher.permissions?.restore !== false,
+    canEdit,
+    canDelete: canEdit && cipher.permissions?.delete !== false,
+    canRestore: canEdit && cipher.permissions?.restore !== false,
     revisionDate: cipher.revisionDate,
     deletedDate: cipher.deletedDate,
     broken: false,
+    unsupported,
     login: null,
     card: null,
     identity: null,

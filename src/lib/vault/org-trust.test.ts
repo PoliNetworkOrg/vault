@@ -9,12 +9,15 @@ import { type SymmetricKey, importSymmetricKey } from "@/lib/crypto/symmetric-ke
 
 import { pinAccountId } from "./account-trust"
 import {
+  DoubtNotStoredError,
   OrgKeyChangedError,
   OrgLookalikeError,
+  OrgNameUncheckedError,
   OrgWriteConfirmationError,
   StaleReviewError,
   WriteCancelledError,
   type WriteConfirmationRequest,
+  type WriteSettlement,
   acknowledgeOrganizations,
   assessOrgKey,
   clearLookalike,
@@ -36,10 +39,12 @@ import {
   type WriteConfirmation,
   createTrustStore,
   emptyRecord,
+  mergeBooks,
   migrateLegacy,
   migrateNamespace,
   parseBook,
   parseLegacyRecord,
+  recordMap,
   serializeBook,
   trustNamespace,
 } from "./org-trust-store"
@@ -50,6 +55,7 @@ const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
 const ORG = "6f1c0a4e-0000-4000-8000-000000000001"
 const OTHER = "6f1c0a4e-0000-4000-8000-000000000002"
 const THIRD = "6f1c0a4e-0000-4000-8000-000000000003"
+const REAL = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 const nodePinKey = (userKey: Buffer) => Buffer.from(node.hkdfSync("sha256", userKey, Buffer.alloc(0), INFO, 32))
 
@@ -70,6 +76,10 @@ function nodeFormerNamespace(userKey: Buffer): string {
 }
 
 const bytes = (buffer: Buffer) => new Uint8Array(buffer)
+
+/** The organizations of a sync, for `migrateLegacy`: each with its key's pin, here none unless given. */
+const present = (...ids: (string | [string, string])[]) =>
+  new Map(ids.map((id) => (typeof id === "string" ? [id, null] : id)))
 
 /** A Storage over a Map, enumerable like localStorage. */
 function mapStorage(data = new Map<string, string>()): Storage & { data: Map<string, string> } {
@@ -216,6 +226,36 @@ describe("the account namespace", () => {
     expect(store.load(nodeNamespace(userKey))?.orgs[ORG]?.pin).toBe("cGlu")
   })
 
+  // CodeRabbit round 2: the current book only in this page's memory (storage refused it) isn't stored, and the former
+  // book must not go before it is.
+  it("writes this page's copy before removing the former book, when only memory holds it", async () => {
+    const userKey = node.randomBytes(64)
+    const pinKey = await derivePinKey(bytes(userKey))
+    const storage = mapStorage()
+    const former = `org-trust:${nodeFormerNamespace(userKey)}`
+    const current = `org-trust:${nodeNamespace(userKey)}`
+    storage.data.set(
+      former,
+      serializeBook({ orgs: { [ORG]: { ...emptyRecord(), pin: "cGlu", confirmed: "compared" } } })
+    )
+    let full = true
+    const store = createTrustStore(() => quotaStorage(storage, () => full))
+    await quietlyAsync(() => migrateNamespace(store, pinKey))
+    // The unlock records more in the memory copy, still refused.
+    await quietlyAsync(() => pinAccountId(pinKey, REAL, "first-unlock", store))
+    // The next unlock on this page, storage still full: the former book stays.
+    await quietlyAsync(() => migrateNamespace(store, pinKey))
+    expect(storage.data.has(former)).toBe(true)
+    expect(storage.data.has(current)).toBe(false)
+    // Storage takes it again: this page's copy is written, then the former book goes.
+    full = false
+    await migrateNamespace(store, pinKey)
+    expect(storage.data.has(former)).toBe(false)
+    const stored = parseBook(storage.data.get(current)!)
+    expect(stored?.orgs[ORG]).toMatchObject({ pin: "cGlu", confirmed: "compared" })
+    expect(stored?.account?.origin).toBe("first-unlock")
+  })
+
   it("can't be mistaken for a pin: the label is shorter than any pin's message", async () => {
     // A pin's message is the organization id and a 64-byte key; the label is a fixed 30-byte string.
     expect(Buffer.byteLength(NAMESPACE_LABEL)).toBeLessThan(64)
@@ -341,6 +381,73 @@ describe("the records", () => {
   })
 })
 
+// CodeRabbit round 2: a page whose writes storage refused reads its own copy, reconciled with what another tab stored
+// since, so its next successful save keeps both.
+describe("a page whose writes storage refused", () => {
+  const record = (fields: Partial<OrgRecord>): OrgRecord => ({ ...emptyRecord(), ...fields })
+
+  it("keeps what another tab stored meanwhile when it saves again", () => {
+    const storage = mapStorage()
+    let full = true
+    const tabA = createTrustStore(() => quotaStorage(storage, () => full))
+    const tabB = createTrustStore(() => storage)
+    tabB.save("ns", { orgs: recordMap([[ORG, record({ pin: "p" })]]) })
+    // Tab A records a confirmation; storage refuses it.
+    quietly(() => tabA.save("ns", { orgs: recordMap([[ORG, record({ pin: "p", confirmed: "not-compared" })]]) }))
+    // Tab B stores that the server keeps item keys, and a new organization.
+    tabB.save("ns", {
+      ...tabB.load("ns")!,
+      itemKeys: true,
+      orgs: recordMap([...Object.entries(tabB.load("ns")!.orgs), [OTHER, record({ pin: "q" })]]),
+    })
+    // Tab A reads both, and its next successful save writes both.
+    full = false
+    const book = tabA.load("ns")!
+    expect(book.itemKeys).toBe(true)
+    expect(book.orgs[ORG]?.confirmed).toBe("not-compared")
+    expect(book.orgs[OTHER]?.pin).toBe("q")
+    expect(tabA.save("ns", book)).toBe(true)
+    expect(parseBook(storage.data.get("org-trust:ns")!)).toMatchObject({
+      itemKeys: true,
+      orgs: { [ORG]: { pin: "p", confirmed: "not-compared" }, [OTHER]: { pin: "q" } },
+    })
+  })
+
+  it("never loses a pin, a comparison, a look-alike flag or a doubt in the reconciliation", () => {
+    const stored = {
+      orgs: recordMap([
+        [ORG, record({ pin: "p", confirmed: "compared", doubted: ["d1"] })],
+        [OTHER, record({ pin: "stored-pin", lookalike: true })],
+        [THIRD, record({ pin: null, unresolved: true })],
+      ]),
+      account: { pin: "first", origin: "first-unlock" as const },
+      legacyMigrated: true as const,
+    }
+    const pending = {
+      orgs: recordMap([
+        [ORG, record({ pin: "p", confirmed: "not-compared", doubted: ["d2"], seen: "gone" })],
+        // This page trusted another key, and reviewed the look-alike: the stored key and flag stay.
+        [OTHER, record({ pin: "pending-pin", confirmed: "compared", lookalike: false })],
+        [THIRD, record({ pin: "t" })],
+      ]),
+      account: { pin: "second", origin: "first-unlock" as const },
+      itemKeys: true as const,
+    }
+    expect(mergeBooks(stored, pending)).toEqual({
+      orgs: {
+        [ORG]: record({ pin: "p", confirmed: "compared", doubted: ["d1", "d2"], seen: "gone" }),
+        [OTHER]: record({ pin: "stored-pin", confirmed: null, lookalike: true }),
+        [THIRD]: record({ pin: "t", unresolved: true }),
+      },
+      account: { pin: "first", origin: "first-unlock" },
+      itemKeys: true,
+      legacyMigrated: true,
+    })
+    expect(mergeBooks(null, pending)).toBe(pending)
+    expect(mergeBooks(stored, null)).toBe(stored)
+  })
+})
+
 describe("moving the old layout's pins into the namespace", () => {
   it("moves this user id's pins once, keeps comparisons, and asks again before writing with the rest", () => {
     const storage = mapStorage(
@@ -354,7 +461,7 @@ describe("moving the old layout's pins into the namespace", () => {
       ])
     )
     const store = createTrustStore(() => storage)
-    quietly(() => migrateLegacy(store, "ns", "user", new Set([ORG, OTHER])))
+    quietly(() => migrateLegacy(store, "ns", "user", present(ORG, OTHER)))
 
     expect(store.load("ns")).toEqual({
       orgs: {
@@ -370,7 +477,7 @@ describe("moving the old layout's pins into the namespace", () => {
 
     // Once: a book in the namespace is never replaced by old records, whatever user id the server sends later.
     storage.data.set(`org-key-pin:someone-else:${OTHER}`, "injected")
-    migrateLegacy(store, "ns", "someone-else", new Set([ORG, OTHER]))
+    migrateLegacy(store, "ns", "someone-else", present(ORG, OTHER))
     expect(store.load("ns")?.orgs[OTHER]?.pin).toBe("bare-pin")
     expect(storage.data.has(`org-key-pin:someone-else:${OTHER}`)).toBe(true)
   })
@@ -385,7 +492,7 @@ describe("moving the old layout's pins into the namespace", () => {
     const store = createTrustStore(() => storage)
     const account = { pin: "account-pin", origin: "first-unlock" as const }
     store.save("ns", { orgs: { [OTHER]: { ...emptyRecord(), pin: "new-pin" } }, account })
-    expect(migrateLegacy(store, "ns", "user", new Set([ORG, OTHER]))).toBe(true)
+    expect(migrateLegacy(store, "ns", "user", present(ORG, OTHER))).toBe(true)
     expect(store.load("ns")).toEqual({
       orgs: {
         [ORG]: { ...emptyRecord(), pin: "compared-pin", confirmed: "compared" },
@@ -397,7 +504,7 @@ describe("moving the old layout's pins into the namespace", () => {
     expect([...storage.data.keys()]).toEqual(["org-trust:ns"])
     // Marked: old records that turn up later are never merged.
     storage.data.set(`org-key-pin:user:${THIRD}`, "late-pin")
-    migrateLegacy(store, "ns", "user", new Set([ORG, OTHER, THIRD]))
+    migrateLegacy(store, "ns", "user", present(ORG, OTHER, THIRD))
     expect(store.load("ns")?.orgs[THIRD]).toBeUndefined()
   })
 
@@ -406,16 +513,67 @@ describe("moving the old layout's pins into the namespace", () => {
     let full = true
     const refusing = quotaStorage(storage, () => full)
     const store = createTrustStore(() => refusing)
-    expect(quietly(() => migrateLegacy(store, "ns", "user", new Set([ORG])))).toBe(false)
+    quietly(() => migrateLegacy(store, "ns", "user", present(ORG)))
     expect(storage.data.has(`org-key-pin:user:${ORG}`)).toBe(true)
     // This page still reads what it recorded, from memory.
     expect(store.load("ns")?.orgs[ORG]?.confirmed).toBe("compared")
     full = false
-    // In memory but not stored: not marked, so the old records come over once storage takes the book.
+    // A new page: storage has neither the book nor its mark, so the old records come over once storage takes it.
     const fresh = createTrustStore(() => refusing)
-    expect(migrateLegacy(fresh, "ns", "user", new Set([ORG]))).toBe(true)
+    expect(migrateLegacy(fresh, "ns", "user", present(ORG))).toBe(true)
     expect(storage.data.has(`org-key-pin:user:${ORG}`)).toBe(false)
     expect(fresh.load("ns")?.orgs[ORG]).toMatchObject({ pin: "compared-pin", confirmed: "compared" })
+  })
+
+  // F-6: the page that migrated holds the book marked in memory, so it never migrates again itself. The old records
+  // must go when that page's next save of the book succeeds, not stay in localStorage for good.
+  it("removes the old records at the same page's next successful save, after a refused one", () => {
+    const storage = mapStorage(new Map([[`org-key-pin:user:${ORG}`, '{"pin":"compared-pin","compared":true}']]))
+    let full = true
+    const store = createTrustStore(() => quotaStorage(storage, () => full))
+    quietly(() => migrateLegacy(store, "ns", "user", present(ORG)))
+    // A second refused save (the sync's own) changes nothing yet.
+    quietly(() => store.save("ns", store.load("ns")!))
+    expect(storage.data.has(`org-key-pin:user:${ORG}`)).toBe(true)
+    expect(store.load("ns")?.legacyMigrated).toBe(true)
+    // The same page: it doesn't migrate again, but its next successful save stores the pins, then removes the rest.
+    full = false
+    expect(migrateLegacy(store, "ns", "user", present(ORG))).toBe(true)
+    expect(storage.data.has(`org-key-pin:user:${ORG}`)).toBe(true)
+    expect(store.save("ns", store.load("ns")!)).toBe(true)
+    expect(storage.data.has(`org-key-pin:user:${ORG}`)).toBe(false)
+    expect(parseBook(storage.data.get("org-trust:ns")!)).toMatchObject({
+      orgs: { [ORG]: { pin: "compared-pin", confirmed: "compared" } },
+      legacyMigrated: true,
+    })
+  })
+
+  // F-1: the server names a user id with no old records in the first sync after the upgrade.
+  it("doesn't settle on an empty lookup while records exist under other user ids: it tries them", () => {
+    const storage = mapStorage(
+      new Map([
+        [`org-key-pin:real-user:${ORG}`, '{"pin":"real-pin","compared":true}'],
+        [`org-key-pin:real-user:${OTHER}`, "other-pin"],
+        [`org-key-pin:someone-else:${OTHER}`, "their-pin"],
+      ])
+    )
+    const store = createTrustStore(() => storage)
+    store.save("ns", { orgs: recordMap(), account: { pin: "account-pin", origin: "first-unlock" } })
+    // The key the server serves for ORG now isn't the pinned one; OTHER's matches one of its two candidates.
+    expect(migrateLegacy(store, "ns", "lying-id", present([ORG, "swapped-pin"], [OTHER, "other-pin"]))).toBe(false)
+    const book = store.load("ns")!
+    expect(book.legacyMigrated).toBeUndefined()
+    // Tried: the first candidate when none matches (so a swapped key is "changed"), the matching one otherwise;
+    // never confirmed, since a comparison under another user id may be another account's.
+    expect(book.orgs[ORG]).toEqual({ ...emptyRecord(), pin: "real-pin" })
+    expect(book.orgs[OTHER]).toEqual({ ...emptyRecord(), pin: "other-pin" })
+    expect(writeGate(book.orgs[ORG], "swapped-pin", { verified: 3, failed: 0 })).toEqual({ kind: "changed" })
+    // Records of other ids are never removed: they may be another account's.
+    expect(storage.data.size).toBe(4)
+    // The real id later: its records come over, the book is marked, and they go.
+    expect(migrateLegacy(store, "ns", "real-user", present(ORG, OTHER))).toBe(true)
+    expect(store.load("ns")?.legacyMigrated).toBe(true)
+    expect([...storage.data.keys()].sort()).toEqual([`org-key-pin:someone-else:${OTHER}`, "org-trust:ns"])
   })
 
   it("writes nothing when there is nothing to move", () => {
@@ -424,7 +582,7 @@ describe("moving the old layout's pins into the namespace", () => {
       createTrustStore(() => storage),
       "ns",
       "user",
-      new Set([ORG])
+      present(ORG)
     )
     expect(storage.data.size).toBe(0)
   })
@@ -848,7 +1006,7 @@ describe("writing through the guardrail", () => {
     answer("not-compared")
     await orgKeyForWrite(organization, context)
     const pin = nodePin(userKey, ORG, realKey)
-    expect(record()).toMatchObject({ pin: null, doubted: pin })
+    expect(record()).toMatchObject({ pin: null, doubted: [pin] })
     // The next sync opens the item this device just wrote: that is no evidence for the key.
     const account = { pinKey, userKey: context.userKey }
     const result = await observeOrganizations(store, account, "user", [
@@ -863,6 +1021,118 @@ describe("writing through the guardrail", () => {
     await orgKeyForWrite(organization, context)
     expect(record()).toMatchObject({ pin, confirmed: "compared" })
     expect(record()?.doubted).toBeUndefined()
+  })
+
+  it("refuses a write to an organization a sync couldn't check for look-alikes, before asking", async () => {
+    const { store, namespace, context, organization, asked } = await setup()
+    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), unresolved: true } } })
+    await expect(orgKeyForWrite(organization, context)).rejects.toBeInstanceOf(OrgNameUncheckedError)
+    expect(asked).toHaveLength(0)
+  })
+
+  it("keeps doubting every unverified key saved to without comparing, not only the latest (CodeRabbit round 2)", async () => {
+    const { userKey, realKey, context, organization, record, answer, store, pinKey, serve } = await setup({
+      verified: 0,
+      failed: 0,
+    })
+    answer("not-compared")
+    await orgKeyForWrite(organization, context)
+    // The server serves another key; saved to without comparing too.
+    const second = node.randomBytes(64)
+    serve(second)
+    await orgKeyForWrite(organization, context)
+    const pins = [nodePin(userKey, ORG, realKey), nodePin(userKey, ORG, second)]
+    expect(record()?.doubted).toEqual(pins)
+    // Back to the first key, with the data this device wrote under it: still no evidence.
+    serve(realKey)
+    const result = await observeOrganizations(store, { pinKey, userKey: context.userKey }, "user", [
+      { id: ORG, name: "PoliNetwork", pin: pins[0]!, evidence: { verified: 1, failed: 0 } },
+    ])
+    expect(result.organizations.get(ORG)?.trust).toEqual({ status: "unverified", reason: "no-data" })
+    expect(writeGate(record(), pins[0]!, { verified: 1, failed: 0 })).toEqual({
+      kind: "confirm",
+      unverified: "no-data",
+    })
+    // Comparing one pins it; the other stays doubted.
+    answer("compared")
+    await orgKeyForWrite(organization, context)
+    expect(record()).toMatchObject({ pin: pins[0], confirmed: "compared", doubted: [pins[1]] })
+  })
+
+  it("refuses to save without comparing when the doubt can't be stored (CodeRabbit round 2)", async () => {
+    const { context, organization, storage, answer, asked } = await setup({ verified: 0, failed: 0 })
+    const store = createTrustStore(() => quotaStorage(storage))
+    const settled: WriteSettlement[] = []
+    answer("not-compared")
+    await expect(
+      quietlyAsync(() => orgKeyForWrite(organization, { ...context, store, settled: (result) => settled.push(result) }))
+    ).rejects.toBeInstanceOf(DoubtNotStoredError)
+    expect(asked).toHaveLength(1)
+    expect(settled).toEqual([])
+    // Comparing needs no stored mark to be safe: at worst the next write asks again.
+    answer("compared")
+    await expect(quietlyAsync(() => orgKeyForWrite(organization, { ...context, store }))).resolves.toBeTruthy()
+  })
+
+  it("records a comparison even when another tab allowed the write meanwhile (CodeRabbit round 2)", async () => {
+    const { userKey, realKey, store, namespace, context, organization, record } = await setup()
+    const pin = nodePin(userKey, ORG, realKey)
+    const racing = {
+      ...context,
+      confirm: async () => {
+        // Another tab saved without comparing while this one compared the phrase.
+        store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), pin, confirmed: "not-compared" } } })
+        return "compared" as const
+      },
+    }
+    await orgKeyForWrite(organization, racing)
+    expect(record()?.confirmed).toBe("compared")
+  })
+
+  it("tells the UI what the records say once the write is allowed, not what the user asked (CodeRabbit round 2)", async () => {
+    const { userKey, realKey, store, namespace, context, organization, answer } = await setup({
+      verified: 0,
+      failed: 0,
+    })
+    const pin = nodePin(userKey, ORG, realKey)
+    const settled: WriteSettlement[] = []
+    const watched = { ...context, settled: (result: WriteSettlement) => settled.push(result) }
+    // Pinned on reading when the question was asked, so it showed no warning; the pin is gone by the answer (another
+    // tab trusted the key and then storage was cleared, say), and nothing vouches for the key now.
+    store.save(namespace, { orgs: { [ORG]: { ...emptyRecord(), pin } } })
+    answer("not-compared")
+    const asking = { ...watched, confirm: async () => (store.save(namespace, { orgs: {} }), "not-compared" as const) }
+    await orgKeyForWrite(organization, asking)
+    // Only this write went ahead: nothing confirmed, the next write asks again.
+    expect(settled).toEqual([{ organizationId: ORG, confirmed: null }])
+    answer("compared")
+    await orgKeyForWrite(organization, watched)
+    expect(settled.at(-1)).toEqual({ organizationId: ORG, confirmed: "compared" })
+    // Allowed without a question: nothing to tell.
+    await orgKeyForWrite(organization, watched)
+    expect(settled).toHaveLength(2)
+  })
+
+  it("refuses a look-alike approval when the organization is renamed while the name is decrypted (F-5: M19b)", async () => {
+    const { store, namespace, context, record, seal } = await setup()
+    store.save(namespace, {
+      orgs: { [ORG]: { ...emptyRecord(), name: await seal("PoliNetwork"), lookalike: true, seen: "new" } },
+    })
+    const renamed = await seal("PoIiNetwork")
+    let loads = 0
+    const racing = {
+      ...context,
+      store: {
+        ...store,
+        load: (ns: string) => {
+          // The first read gives the name the review is checked against; a sync stores a rename before the write.
+          if (++loads === 2) store.save(ns, { orgs: { [ORG]: { ...store.load(ns)!.orgs[ORG]!, name: renamed } } })
+          return store.load(ns)
+        },
+      },
+    }
+    await expect(clearLookalike(ORG, "PoliNetwork", racing)).rejects.toBeInstanceOf(StaleReviewError)
+    expect(record()).toMatchObject({ lookalike: true, name: renamed })
   })
 
   it("acknowledges notices: new becomes known, gone becomes left", async () => {
@@ -1048,6 +1318,74 @@ describe("observeOrganizations", () => {
     expect(result.organizations.get(ORG)?.trust).toEqual({ status: "changed" })
   })
 
+  // Review 3, F-1 (case C of its PoC): the deployed client left a bare pin under the real user id; the first sync
+  // after the upgrade names another user id, with a swapped key and data the server encrypted under it.
+  it("blocks a key swapped at the upgrade even when the server names another user id", async () => {
+    const account = await keys()
+    const orgKey = node.randomBytes(64)
+    const storage = mapStorage(new Map([[`org-key-pin:${REAL}:${ORG}`, nodePin(account.raw, ORG, orgKey)]]))
+    const store = createTrustStore(() => storage)
+    await pinAccountId(account.pinKey, REAL, "first-unlock", store)
+    const forged = node.randomBytes(64)
+    const pin = await orgKeyPin(account.pinKey, ORG, bytes(forged))
+    const evidence = { verified: 3, failed: 0 }
+    const sync = async (userId: string) => {
+      const result = await observeOrganizations(store, account, userId, [
+        { id: ORG, name: "PoliNetwork", pin, evidence },
+      ])
+      const record = store.load(nodeNamespace(account.raw))?.orgs[ORG]
+      return { trust: result.organizations.get(ORG)?.trust.status, gate: writeGate(record, pin, evidence).kind }
+    }
+    expect(await sync("dddddddd-dddd-4ddd-8ddd-dddddddddddd")).toEqual({ trust: "changed", gate: "changed" })
+    // Not settled by the lie: the old record stays until the real id's sync moves it and marks the book.
+    expect(storage.data.has(`org-key-pin:${REAL}:${ORG}`)).toBe(true)
+    expect(store.load(nodeNamespace(account.raw))?.legacyMigrated).toBeUndefined()
+    expect(await sync(REAL)).toEqual({ trust: "changed", gate: "changed" })
+    expect(store.load(nodeNamespace(account.raw))?.legacyMigrated).toBe(true)
+    expect([...storage.data.keys()]).toEqual([`org-trust:${nodeNamespace(account.raw)}`])
+  })
+
+  // CodeRabbit round 2: a remembered name the bounded retry never opened could be the one a newcomer imitates.
+  it("blocks writes to an organization whose name it couldn't check against every remembered one, until a sync can", async () => {
+    const account = await keys()
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
+    const key = `org-trust:${nodeNamespace(account.raw)}`
+    const evidence = { verified: 1, failed: 0 }
+    await observeOrganizations(store, account, "user", [{ id: ORG, name: "PoliNetwork", pin: "p", evidence }])
+    // Another tab keeps rewriting the book while this one decrypts: each read holds a name not opened yet, here
+    // the known organization's own, sealed afresh.
+    const busy: typeof store = {
+      ...store,
+      load: (namespace) => {
+        const book = store.load(namespace)
+        if (book?.orgs[ORG]) {
+          const sealed = encryptString("PoliNetwork", account.userKey)
+          void sealed.then((name) => {
+            const next = store.load(namespace)!
+            next.orgs[ORG]!.name = name
+            storage.data.set(key, serializeBook(next))
+          })
+        }
+        return book
+      },
+    }
+    // The known organization left the sync (only the device remembers its name); a newcomer takes that name.
+    const newcomer = { id: OTHER, name: "PoliNetwork", pin: "q", evidence }
+    // The newcomer imitates a name this read couldn't open: undecided, so not stored, and blocked.
+    const result = await quietlyAsync(() => observeOrganizations(busy, account, "user", [newcomer]))
+    expect(result.organizations.get(OTHER)?.lookalike).toBe(false)
+    const record = store.load(nodeNamespace(account.raw))?.orgs[OTHER]
+    expect(record).toMatchObject({ unresolved: true, name: null })
+    expect(writeGate(record, "q", evidence)).toEqual({ kind: "unresolved" })
+    // A full read decides: the newcomer is a look-alike, and stays blocked until reviewed.
+    const next = await observeOrganizations(store, account, "user", [newcomer])
+    expect(next.organizations.get(OTHER)?.lookalike).toBe(true)
+    const decided = store.load(nodeNamespace(account.raw))?.orgs[OTHER]
+    expect(decided?.unresolved).toBeUndefined()
+    expect(writeGate(decided, "q", evidence)).toEqual({ kind: "lookalike" })
+  })
+
   it("takes the stored names from the read it writes back, never from an earlier one", async () => {
     const account = await keys()
     const storage = mapStorage()
@@ -1063,16 +1401,13 @@ describe("observeOrganizations", () => {
     })
     let loads = 0
     const racing: typeof store = {
+      ...store,
       load: (namespace) => {
         const book = store.load(namespace)
         // The first read is the old layout's migration; the second is the one whose names are decrypted.
         if (++loads === 2) storage.data.set(key, renamed)
         return book
       },
-      save: (namespace, book) => store.save(namespace, book),
-      remove: (namespace) => store.remove(namespace),
-      legacy: (userId) => store.legacy(userId),
-      removeLegacy: (userId, ids) => store.removeLegacy(userId, ids),
     }
     const result = await observeOrganizations(racing, account, "user", [{ id: ORG, name: "Board", pin: "p", evidence }])
     expect(result.organizations.get(ORG)).toMatchObject({ renamedFrom: null, lookalike: false })

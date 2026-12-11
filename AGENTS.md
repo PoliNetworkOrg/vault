@@ -71,8 +71,17 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     never share a key. Never key trust records by `profile.id`, the email or anything else from the server. Records
     from the old per-user-id layout, and books named under `pinKey` before the namespace key, are migrated once: the
     old pins are merged into the book even when the unlock created it first (the account pin), and the book then says
-    so (`legacyMigrated`). Old records are removed only after the book holding them is stored: the store's `save`
-    reports a refused write, and reads then prefer this page's copy in memory.
+    so (`legacyMigrated`). The old records are looked up under the user id the server sends, so an id with no records
+    never settles the migration while records exist under other ids: those of organizations in the sync are tried (a
+    match migrates, a mismatch is "changed", never a first sighting), the book stays unmarked, and records of other
+    ids are never removed. The limit: an account sharing an organization with another account of the same device,
+    without old records of its own for it, sees its key as changed until it trusts it. Old records are removed only
+    once the book holding them is stored, by the save that migrates or by this page's next successful one
+    (`whenStored`); a former-namespace book only once the current one is stored (`stored`), never because this page
+    holds a copy in memory. The store's `save` reports a refused write; reads then reconcile this page's copy with
+    what storage holds (`mergeBooks`), so another tab's records and sticky flags survive this page's next save: a pin
+    is never dropped (of two different pins, the stored one stays), the stronger confirmation wins, and look-alike,
+    unresolved and doubt marks stay.
   - **Pins detect changes, they don't grant trust.** A key that passes the shape checks is pinned on read
     (`HMAC-SHA256(pinKey, orgId || orgKey)`). A key that differs from the pin blocks every write to that organization
     until the user deliberately trusts it (the next write then asks again).
@@ -81,10 +90,15 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     and asks to compare it. "I've compared it" records "compared"; "Save without comparing" records "not-compared" and
     the nudge stays; Cancel sends nothing (`WriteCancelledError`). With no confirmer registered, the write is refused.
     A key that doesn't open the organization's existing data, or that has none, is "unverified": it is pinned only once
-    compared, so until then every write asks. Saving to it without comparing marks it (`doubted`): what this device
-    wrote under it then opens at the next sync, and must not count as evidence that pins it. The shape checks only
+    compared, so until then every write asks. Saving to it without comparing marks it (`doubted`, every such key kept,
+    not only the latest): what this device wrote under it then opens at the next sync, and must not count as evidence
+    that pins it. A mark storage refuses would be gone after a reload, so then nothing is written
+    (`DoubtNotStoredError`). The cached trust state follows the guard's final decision (`GuardContext.settled`), never
+    the dialog's answer. The shape checks only
     catch a careless swap: a server that forged the key can serve data it encrypted under it, so they never replace
-    the phrase. The gate is checked again after the user answers, and that second answer is the one acted on. A missing record (cleared storage, another browser) is a first sighting:
+    the phrase. The gate is checked again after the user answers, and that second answer is the one acted on; a
+    comparison made meanwhile is recorded even when another tab already allowed the write. A missing record (cleared
+    storage, another browser) is a first sighting:
     never trusted, always asked. Writes waiting at the same time share one question only when they met the same key
     (`confirmFirstWrite` dedupes by organization id and pin): an answer given for one key's phrase never covers another.
   - **Organizations are tracked by id.** An organization that disappears from the sync is reported (never silently
@@ -93,7 +107,9 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     together) is a look-alike: every write to it is blocked until the user reviews it, and the flag stays until then.
     The review clears the flag only for the name it showed (`clearLookalike` compares it with the stored name), so a
     rename while the dialog is open voids the approval. Names are decrypted from the same read of the book that is
-    written back, never from an earlier one. The book's dictionaries have no prototype, and an organization id that
+    written back, never from an earlier one. If the bounded retry leaves a remembered name unopened (another tab kept
+    rewriting the book), no "not a look-alike" decision is taken from that read: an organization that didn't keep its
+    own name is marked `unresolved`, its writes are blocked and its new name isn't stored until a full read decides. The book's dictionaries have no prototype, and an organization id that
     isn't `[A-Za-z0-9-]` (or is `constructor`, `prototype`) never gets a record, so it is never written to.
     A rename is announced ("X is now called Y", the old name kept encrypted as `renamedFrom` until acknowledged), and
     a new organization on a device that already knew others gets a notice. None of this blocks reading.
@@ -109,7 +125,8 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     (`src/lib/vault/share-guard.ts`) runs first in `shareItem`, `buildShareRequest` and `migrateToItemKey`. Every place
     a change of key re-encrypts is in `movePolicy`, as `shown` (the item view shows it, secrets behind Show, the
     authenticator key included, and it decodes as text: strict UTF-8 without control characters other than tab and
-    line breaks, and a name on one line, since the view clamps it; decrypted once in `checkShown`, whose refusals name
+    line breaks, and a name without line breaks, which the views fold into one line; the item pane shows the whole
+    name, never clamped; decrypted once in `checkShown`, whose refusals name
     the place and say what to fix, apart from binary values, which aren't text at all), `checked` (it must decrypt to its kind: a 64-byte item key, a
     checksum that matches; the authenticator key must also parse and a yes/no field be "true" or "false"),
     `replaced` or `refused` (passkeys, which this client doesn't show). Places are paths of segments, matched segment

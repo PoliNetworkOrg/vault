@@ -16,7 +16,7 @@ import { InlineAlert } from "@/components/ui/inline-alert"
 import { CipherType, FieldType } from "@/lib/api/types"
 import { formatDateTime, groupCardNumber, trashAge } from "@/lib/format"
 import type { Vault, VaultItem } from "@/lib/vault/decrypt"
-import { typeLabels } from "@/lib/vault/filter"
+import { itemTypeLabel } from "@/lib/vault/filter"
 import { itemAccess, itemLocation, organizationOf, personalOwnershipRestricted } from "@/lib/vault/organizations"
 import { linkedFieldLabel, safeHref } from "@/lib/vault/validate"
 
@@ -185,7 +185,7 @@ function CustomFields({ item }: { item: VaultItem }) {
 
 /** "Login · Università", or "Login · PoliNetwork" for an organization's item (its collections are listed below). */
 export function itemMeta(item: VaultItem, vault: Vault): string {
-  const type = typeLabels[item.type].singular
+  const type = itemTypeLabel(item)
   const folder = vault.folders.find((candidate) => candidate.id === item.folderId)?.name
   const organization = organizationOf(vault, item.organizationId)?.name
   return [type, organization, folder].filter(Boolean).join(" · ")
@@ -229,7 +229,7 @@ function LocationAndAccess({ item, vault }: { item: VaultItem; vault: Vault }) {
           </Chip>
         ))}
       </ul>
-      {!item.broken && (
+      {!item.broken && !item.unsupported && (
         <ul aria-label="Your access" className="flex flex-wrap gap-1.5">
           {access.readOnly ? <Chip icon={Eye}>Read only</Chip> : <Chip icon={Pencil}>Can edit</Chip>}
           {access.passwordHidden && <Chip icon={EyeOff}>Password hidden</Chip>}
@@ -376,8 +376,7 @@ export function ItemDetail({
                 id={titleId}
                 tabIndex={-1}
                 data-item-title
-                title={item.name}
-                className="line-clamp-3 text-[22px] leading-tight font-semibold [overflow-wrap:anywhere] outline-none shell:text-2xl"
+                className="text-[22px] leading-tight font-semibold [overflow-wrap:anywhere] outline-none shell:text-2xl"
               >
                 {item.name}
               </Heading>
@@ -390,15 +389,19 @@ export function ItemDetail({
         <LocationAndAccess item={item} vault={vault} />
 
         {item.deletedDate && <InlineAlert tone="warning">{trashBanner(item.deletedDate)}</InlineAlert>}
-        {!item.canEdit && !item.broken && !item.deletedDate && (
+        {!item.canEdit && !item.broken && !item.unsupported && !item.deletedDate && (
           <InlineAlert tone="info">Read only: your organization lets you see this item but not change it.</InlineAlert>
         )}
-        {item.organizationId === null && !item.broken && !item.deletedDate && personalOwnershipRestricted(vault) && (
-          <InlineAlert tone="info">
-            Your organization doesn't allow items in personal vaults, so this item can't be changed here. Move it to an
-            organization from the ⋯ menu to keep editing it.
-          </InlineAlert>
-        )}
+        {item.organizationId === null &&
+          !item.broken &&
+          !item.unsupported &&
+          !item.deletedDate &&
+          personalOwnershipRestricted(vault) && (
+            <InlineAlert tone="info">
+              Your organization doesn't allow items in personal vaults, so this item can't be changed here. Move it to
+              an organization from the ⋯ menu to keep editing it.
+            </InlineAlert>
+          )}
 
         {item.broken ? (
           <InlineAlert>
@@ -408,6 +411,11 @@ export function ItemDetail({
               : // A value that doesn't open, or isn't text where text belongs (`NotTextError`): not written by an app.
                 "This item couldn't be decrypted with your key: part of it doesn't open, or isn't text where text " +
                 "belongs. The server may have changed it."}
+          </InlineAlert>
+        ) : item.unsupported ? (
+          <InlineAlert tone="info">
+            This item is of a type this app can't show yet, such as a bank account or a passport. Open it in another
+            Bitwarden app to see or change it.
           </InlineAlert>
         ) : unlocked ? (
           body

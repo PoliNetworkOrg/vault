@@ -22,8 +22,11 @@ import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
  * - `lookalike`: it appeared with, or was renamed to, the name of another organization (one this device knew, or
  *   another in the same sync). Writes stay blocked until the user reviews it;
  * - `renamedFrom`: its name before a rename, encrypted like `name`, until the user acknowledges the rename;
- * - `doubted`: the pin of a key this device saved to without comparing while nothing vouched for it. What then opens
- *   under that key may be this device's own writing, so it never counts as evidence for the key (`org-trust.ts`).
+ * - `doubted`: the pins of keys this device saved to without comparing while nothing vouched for them. What then opens
+ *   under such a key may be this device's own writing, so it never counts as evidence for it (`org-trust.ts`). Every
+ *   one is kept, not only the latest: a server that alternates keys can't make an earlier one's data count again;
+ * - `unresolved`: a sync couldn't open every name the book remembers (another tab kept rewriting it), so whether the
+ *   organization imitates one of them is undecided. Writes stay blocked until a sync decides it (`org-trust.ts`).
  *
  * Beside the organizations, `account` pins the account's user id and `itemKeys` records that the server stores item
  * keys (`account-trust.ts`); `legacyMigrated` records that the old layout's pins were moved in (`migrateLegacy`).
@@ -45,8 +48,10 @@ export interface OrgRecord {
   lookalike: boolean
   /** Its previous name, encrypted under the user key, while a rename is unacknowledged (`org-trust.ts`). */
   renamedFrom?: string
-  /** The pin of an unverified key this device saved to without comparing: never pinned by the data it opens. */
-  doubted?: string
+  /** The pins of unverified keys this device saved to without comparing: never pinned by the data they open. */
+  doubted?: string[]
+  /** A sync couldn't decide whether it is a look-alike: writes are blocked until one does. */
+  unresolved?: true
 }
 
 /** How the account's user id came to be pinned (`account-trust.ts`). */
@@ -102,7 +107,14 @@ export async function migrateNamespace(store: TrustStore, pinKey: CryptoKey): Pr
   const [former, current] = await Promise.all([encodeNamespace(pinKey), trustNamespace(pinKey)])
   const book = store.load(former)
   if (!book) return
-  if (store.load(current) || store.save(current, book)) store.remove(former)
+  // Stored already (another page moved it): the former copy is stale. Otherwise the current book may exist only in
+  // this page's memory (storage refused it), and is then newer than the former one: it is written first, and the
+  // former book goes only once one of them is stored.
+  if (store.stored(current)) {
+    store.remove(former)
+    return
+  }
+  if (store.save(current, store.load(current) ?? book)) store.remove(former)
 }
 
 /**
@@ -140,6 +152,8 @@ function parseRecord(value: unknown): OrgRecord | null {
   const pin = typeof entry.pin === "string" && entry.pin ? entry.pin : null
   const confirmed = entry.confirmed === "compared" || entry.confirmed === "not-compared" ? entry.confirmed : null
   const isName = (name: unknown): name is string => typeof name === "string" && name.startsWith("2.")
+  // One pin in books written before every doubted key was kept, a list since.
+  const doubted = [entry.doubted].flat().filter((pin): pin is string => typeof pin === "string" && pin.length > 0)
   return {
     pin,
     // A confirmation belongs to a pin; without one it means nothing.
@@ -148,7 +162,8 @@ function parseRecord(value: unknown): OrgRecord | null {
     seen: SEEN.includes(entry.seen as SeenState) ? (entry.seen as SeenState) : "known",
     lookalike: entry.lookalike === true,
     ...(isName(entry.renamedFrom) && { renamedFrom: entry.renamedFrom }),
-    ...(typeof entry.doubted === "string" && entry.doubted && { doubted: entry.doubted }),
+    ...(doubted.length > 0 && { doubted }),
+    ...(entry.unresolved === true && { unresolved: true as const }),
   }
 }
 
@@ -198,7 +213,8 @@ export function serializeBook(book: TrustBook): string {
       seen: record.seen,
       ...(record.lookalike && { lookalike: true }),
       ...(record.renamedFrom && { renamedFrom: record.renamedFrom }),
-      ...(record.doubted && { doubted: record.doubted }),
+      ...(record.doubted?.length && { doubted: record.doubted }),
+      ...(record.unresolved && { unresolved: true }),
     }
   }
   return JSON.stringify({
@@ -208,6 +224,54 @@ export function serializeBook(book: TrustBook): string {
     ...(book.itemKeys && { itemKeys: true }),
     ...(book.legacyMigrated && { legacyMigrated: true }),
   })
+}
+
+const strength = { compared: 2, "not-compared": 1 } as const
+
+/**
+ * Two copies of one organization's record: `stored`, as storage has it now (perhaps from another tab), and `pending`,
+ * this page's copy with changes storage refused. Nothing that protects is lost: a pin is never dropped, and of two
+ * different pins the stored one stays (other tabs act on it; this page's choice is asked again); the stronger
+ * confirmation of the pin kept wins; a look-alike or unresolved flag stays if either copy has it; every doubted pin
+ * is kept. The rest (names, notices) is this page's, the latest it saw.
+ */
+function mergeRecord(stored: OrgRecord, pending: OrgRecord): OrgRecord {
+  const pin = stored.pin && pending.pin && stored.pin !== pending.pin ? stored.pin : (pending.pin ?? stored.pin)
+  const confirmations = [stored, pending].flatMap((record) =>
+    record.pin === pin && record.confirmed ? [record.confirmed] : []
+  )
+  const confirmed = confirmations.sort((a, b) => strength[b] - strength[a])[0] ?? null
+  const doubted = [...new Set([...(stored.doubted ?? []), ...(pending.doubted ?? [])])]
+  const { doubted: _doubted, unresolved: _unresolved, ...rest } = pending
+  return {
+    ...rest,
+    pin,
+    confirmed: pin ? confirmed : null,
+    lookalike: stored.lookalike || pending.lookalike,
+    ...(doubted.length > 0 && { doubted }),
+    ...((stored.unresolved || pending.unresolved) && { unresolved: true as const }),
+  }
+}
+
+/**
+ * The book this page holds with changes storage refused (`pending`), reconciled with the book storage holds now
+ * (`stored`), which another tab may have written since: records merge (`mergeRecord`), and sticky flags stay set.
+ * The account pin stored first stays: it is never moved by a later sighting.
+ */
+export function mergeBooks(stored: TrustBook | null, pending: TrustBook | null): TrustBook | null {
+  if (!stored || !pending) return pending ?? stored
+  const orgs = recordMap(Object.entries(stored.orgs))
+  for (const [id, record] of Object.entries(pending.orgs)) {
+    const other = orgs[id]
+    orgs[id] = other ? mergeRecord(other, record) : record
+  }
+  const account = stored.account ?? pending.account
+  return {
+    orgs,
+    ...(account && { account }),
+    ...((stored.itemKeys || pending.itemKeys) && { itemKeys: true as const }),
+    ...((stored.legacyMigrated || pending.legacyMigrated) && { legacyMigrated: true as const }),
+  }
 }
 
 /** A pin record of the old layout: the bare pin, or `{"pin":…,"compared":true}`. Anything else is none. */
@@ -229,13 +293,19 @@ export interface TrustStore {
   load(namespace: string): TrustBook | null
   /**
    * Writes the book. False when storage refused it (a full quota, a private window): the book is then kept in memory
-   * for this page, and reads prefer that copy, so nothing that depends on it (a removal, a migration) may treat it as
-   * stored.
+   * for this page, and reads reconcile that copy with what storage holds (`mergeBooks`), so nothing that depends on it
+   * (a removal, a migration) may treat it as stored.
    */
   save(namespace: string, book: TrustBook): boolean
+  /** Whether storage holds the book as this page last wrote it: false while a refused write lives only in memory. */
+  stored(namespace: string): boolean
   remove(namespace: string): void
+  /** Runs `task` once the book is stored: now if it is, otherwise right after this page's next successful save of it. */
+  whenStored(namespace: string, task: () => void): void
   /** Records of the old layout for a user id: organization id → stored value. */
   legacy(userId: string): Map<string, string>
+  /** Records of the old layout under every other user id: organization id → their stored values. */
+  legacyOfOthers(userId: string): Map<string, string[]>
   removeLegacy(userId: string, organizationIds: readonly string[]): void
 }
 
@@ -243,41 +313,57 @@ export interface TrustStore {
  * localStorage, with an in-memory copy for browsers that refuse storage (private windows): there records last only
  * until the tab closes, and the next session starts from first sightings again. Storage that works but lost records
  * (cleared by the user or by the server) is believed: those organizations are first sightings again. A book whose
- * last write storage refused (a full quota) is read from memory until a write succeeds, so this page never falls back
- * to the older stored copy (a pin, a sticky flag it just recorded).
+ * last write storage refused (a full quota) is read from this page's copy reconciled with what storage holds now
+ * (`mergeBooks`), until a write succeeds: this page never falls back to the older stored copy (a pin, a sticky flag
+ * it just recorded), and never drops what another tab stored meanwhile.
  */
 export function createTrustStore(storage: () => Storage | undefined = () => globalThis.localStorage): TrustStore {
   const memory = new Map<string, string>()
-  /** Keys whose last write storage refused: memory holds the newer copy. */
+  /** Keys whose last write storage refused: memory holds this page's newer copy. */
   const unsaved = new Set<string>()
-  const get = (key: string): string | null => {
-    if (unsaved.has(key)) return memory.get(key) ?? null
+  /** Tasks waiting for a key's book to be stored (`whenStored`). */
+  const waiting = new Map<string, (() => void)[]>()
+  /** What storage holds for `key`; undefined without storage, or when it can't be read. */
+  const read = (key: string): string | null | undefined => {
     try {
-      const store = storage()
       // Storage that answers is the truth, even when it lost a record: a cleared record is a first sighting.
-      if (store) return store.getItem(key)
+      return storage()?.getItem(key)
     } catch (error) {
       console.error(error)
+      return undefined
     }
-    return memory.get(key) ?? null
+  }
+  const isStored = (key: string) => {
+    if (unsaved.has(key)) return false
+    const value = read(key)
+    // Without storage at all, memory is all there is: it is the store.
+    return value === undefined ? memory.has(key) : value !== null
   }
   return {
-    load: (namespace) => parseBook(get(STORAGE_PREFIX + namespace)),
+    load(namespace) {
+      const key = STORAGE_PREFIX + namespace
+      const stored = read(key)
+      if (!unsaved.has(key)) return parseBook(stored === undefined ? (memory.get(key) ?? null) : stored)
+      return mergeBooks(parseBook(stored ?? null), parseBook(memory.get(key) ?? null))
+    },
     save(namespace, book) {
       const key = STORAGE_PREFIX + namespace
       const value = serializeBook(book)
       memory.set(key, value)
       try {
-        // Without storage at all, memory is all there is: it is the store.
         storage()?.setItem(key, value)
-        unsaved.delete(key)
-        return true
       } catch (error) {
         console.error(error)
+        unsaved.add(key)
+        return false
       }
-      unsaved.add(key)
-      return false
+      unsaved.delete(key)
+      const tasks = waiting.get(key) ?? []
+      waiting.delete(key)
+      for (const task of tasks) task()
+      return true
     },
+    stored: (namespace) => isStored(STORAGE_PREFIX + namespace),
     remove(namespace) {
       unsaved.delete(STORAGE_PREFIX + namespace)
       memory.delete(STORAGE_PREFIX + namespace)
@@ -286,6 +372,11 @@ export function createTrustStore(storage: () => Storage | undefined = () => glob
       } catch (error) {
         console.error(error)
       }
+    },
+    whenStored(namespace, task) {
+      const key = STORAGE_PREFIX + namespace
+      if (isStored(key)) task()
+      else waiting.set(key, [...(waiting.get(key) ?? []), task])
     },
     legacy(userId) {
       const prefix = `${LEGACY_PREFIX}${userId}:`
@@ -296,6 +387,24 @@ export function createTrustStore(storage: () => Storage | undefined = () => glob
           const key = store.key(index)
           const value = key?.startsWith(prefix) ? store.getItem(key) : null
           if (key && value) found.set(key.slice(prefix.length), value)
+        }
+      } catch (error) {
+        console.error(error)
+      }
+      return found
+    },
+    legacyOfOthers(userId) {
+      const found = new Map<string, string[]>()
+      try {
+        const store = storage()
+        for (let index = 0; store && index < store.length; index++) {
+          const key = store.key(index)
+          if (!key?.startsWith(LEGACY_PREFIX)) continue
+          const rest = key.slice(LEGACY_PREFIX.length)
+          const split = rest.lastIndexOf(":")
+          const [owner, organizationId] = [rest.slice(0, split), rest.slice(split + 1)]
+          const value = split > 0 && owner !== userId ? store.getItem(key) : null
+          if (value) found.set(organizationId, [...(found.get(organizationId) ?? []), value])
         }
       } catch (error) {
         console.error(error)
@@ -318,38 +427,60 @@ export const trustStore = createTrustStore()
  * Moves the old layout's pins into the namespace, once per book: the book then says so (`legacyMigrated`), and is
  * never merged with old records again. A book may exist before the first sync that migrates (every unlock pins the
  * account's user id first, `account-trust.ts`): the old records are merged into it, a record of the current layout
- * winning over an old one for the same organization. The old records were keyed by the user id the server sends, so
- * the server picks which ones come over; that can only make a key look changed (another account's pins don't match)
- * or new (a first sighting, which asks before the first write), never trusted. Compared keys keep their mark; other
- * pins come over unconfirmed, so the first write after the update asks once. Organizations not in the current sync
- * come over as already acknowledged departures ("left"), without a name. The old records are removed only once the
- * book holding them is stored.
+ * winning over an old one for the same organization. Compared keys keep their mark; other pins come over unconfirmed,
+ * so the first write after the update asks once. Organizations not in the current sync come over as already
+ * acknowledged departures ("left"), without a name. The old records are removed once the book holding them is
+ * stored: at once, or after this page's next successful save if storage refused this one (`whenStored`).
  *
- * Returns whether the migration is settled: done, or nothing to do and no book to mark yet. False when storage
- * refused the book, so the caller doesn't mark it either and the next sync tries again.
+ * The old records were keyed by the user id the server sends (`userId`), so the server picks where to look. Naming
+ * another account's id can only make a key look changed (another account's pins don't match). Naming an id with no
+ * records must not skip the migration: while records exist under other user ids, the book isn't marked, and those
+ * of organizations in the sync are tried instead (`present`: each one's current pin). One matching the current key
+ * moves its pin over; otherwise the first one does, so a key the server swapped is "changed", never a first sighting.
+ * Their comparisons don't come over, and they are never removed: they may be another account's on this device. The
+ * limit: an account sharing an organization with another account of this device, and with no old records of its own
+ * for it, sees that organization's key as changed until it trusts it, which a member can confirm with the phrase.
+ *
+ * Returns whether the migration is settled: done, or nothing to move anywhere. False while records under other user
+ * ids keep it open; the caller then leaves the book unmarked.
  */
 export function migrateLegacy(
   store: TrustStore,
   namespace: string,
   userId: string,
-  present: ReadonlySet<string>
+  /** The organizations in the sync, each with its key's pin (null when it couldn't be opened). */
+  present: ReadonlyMap<string, string | null>
 ): boolean {
   const book = store.load(namespace)
   if (book?.legacyMigrated) return true
   const legacy = store.legacy(userId)
-  if (!book && legacy.size === 0) return true
-  const orgs = recordMap(Object.entries(book?.orgs ?? {}))
-  for (const [id, value] of legacy) {
-    const record = parseLegacyRecord(value)
-    if (!record || !isRecordId(id) || orgs[id]) continue
-    orgs[id] = {
-      ...emptyRecord(),
-      pin: record.pin,
-      confirmed: record.compared ? "compared" : null,
-      seen: present.has(id) ? "known" : "left",
+  if (legacy.size > 0) {
+    const orgs = recordMap(Object.entries(book?.orgs ?? {}))
+    for (const [id, value] of legacy) {
+      const record = parseLegacyRecord(value)
+      if (!record || !isRecordId(id) || orgs[id]) continue
+      orgs[id] = {
+        ...emptyRecord(),
+        pin: record.pin,
+        confirmed: record.compared ? "compared" : null,
+        seen: present.has(id) ? "known" : "left",
+      }
     }
+    store.save(namespace, { ...book, orgs, legacyMigrated: true })
+    store.whenStored(namespace, () => store.removeLegacy(userId, [...legacy.keys()]))
+    return true
   }
-  if (!store.save(namespace, { ...book, orgs, legacyMigrated: true })) return false
-  if (legacy.size > 0) store.removeLegacy(userId, [...legacy.keys()])
-  return true
+  const others = store.legacyOfOthers(userId)
+  if (others.size === 0) return true
+  const orgs = recordMap(Object.entries(book?.orgs ?? {}))
+  let tried = false
+  for (const [id, pin] of present) {
+    const candidates = (others.get(id) ?? []).flatMap((value) => parseLegacyRecord(value) ?? [])
+    if (candidates.length === 0 || !isRecordId(id) || orgs[id]) continue
+    const chosen = candidates.find((candidate) => candidate.pin === pin) ?? candidates[0]!
+    orgs[id] = { ...emptyRecord(), pin: chosen.pin }
+    tried = true
+  }
+  if (tried) store.save(namespace, { ...book, orgs })
+  return false
 }

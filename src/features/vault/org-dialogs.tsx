@@ -94,8 +94,8 @@ export function ShareDialog({
               who manage them can change it. Items can't be moved back to My vault.
             </p>
             <p>
-              Before moving it, open the item and reveal its passwords and hidden fields: a compromised server could
-              have put another item's secret there.
+              Before moving it, open the item and reveal every hidden value, and the password history: a compromised
+              server could have put another item's secret there.
             </p>
           </div>
         }

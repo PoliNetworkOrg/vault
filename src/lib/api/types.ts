@@ -106,6 +106,11 @@ export interface Collection {
 export const CipherType = { Login: 1, SecureNote: 2, Card: 3, Identity: 4, SshKey: 5 } as const
 export type CipherType = (typeof CipherType)[keyof typeof CipherType]
 
+/** Whether the server's `type` is one this client models: newer servers have more (bank accounts, passports…). */
+export function isCipherType(type: unknown): type is CipherType {
+  return (Object.values(CipherType) as unknown[]).includes(type)
+}
+
 export const FieldType = { Text: 0, Hidden: 1, Boolean: 2, Linked: 3 } as const
 
 /**

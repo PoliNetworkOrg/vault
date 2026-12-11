@@ -122,7 +122,8 @@ export function itemAccess(item: VaultItem, vault: Pick<Vault, "collections" | "
     readOnly: !item.canEdit,
     passwordHidden: !item.viewPassword,
     manage,
-    canEditCollections: item.organizationId !== null && ((item.canEdit && item.viewPassword) || manage),
+    canEditCollections:
+      item.organizationId !== null && !item.unsupported && ((item.canEdit && item.viewPassword) || manage),
   }
 }
 
@@ -193,13 +194,17 @@ export function itemLocation(item: VaultItem, vault: Pick<Vault, "organizations"
  * a personal item under a policy that forbids personal items (Vaultwarden refuses those changes).
  */
 export function canEditHere(item: VaultItem, vault: Pick<Vault, "policies" | "organizations">): boolean {
-  if (!item.canEdit || item.broken || item.deletedDate !== null) return false
+  if (!item.canEdit || item.broken || item.unsupported || item.deletedDate !== null) return false
   return item.organizationId !== null || !personalOwnershipRestricted(vault)
 }
 
 /** Whether a personal item can be moved into an organization: some organization takes new items. */
 export function canShare(item: VaultItem, vault: Pick<Vault, "organizations" | "collections">): boolean {
   return (
-    item.organizationId === null && !item.broken && item.deletedDate === null && targetOrganizations(vault).length > 0
+    item.organizationId === null &&
+    !item.broken &&
+    !item.unsupported &&
+    item.deletedDate === null &&
+    targetOrganizations(vault).length > 0
   )
 }

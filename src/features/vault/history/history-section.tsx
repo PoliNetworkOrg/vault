@@ -29,7 +29,7 @@ export function HistorySection({ item, vault }: { item: VaultItem; vault: Vault 
   const titleId = useId()
   const [passwordsShown, setPasswordsShown] = useState(false)
   const [versionsOpen, setVersionsOpen] = useState(false)
-  if (item.broken) return null
+  if (item.broken || item.unsupported) return null
   // Like the password itself: members who may not see passwords don't see their history either.
   const count = item.viewPassword ? (item.encrypted.passwordHistory?.length ?? 0) : 0
 

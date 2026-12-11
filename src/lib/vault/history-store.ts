@@ -282,7 +282,9 @@ export async function removeOrphanedHistory(
   if (!ids || !attachments) return attachments
   const listed = new Set(attachments.map((attachment) => attachment.id))
   const gone = new Set<string>()
-  for (const id of ids) {
+  // A snapshot: another save of the item may add a file while this waits, which `attachments` predates. It isn't
+  // "no longer listed", so it stays for the next retry.
+  for (const id of Array.from(ids)) {
     if (!listed.has(id)) {
       gone.add(id)
       continue
