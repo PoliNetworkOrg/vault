@@ -25,7 +25,7 @@ import { rememberVaultLocation } from "./last-location"
 import { filterLabel } from "./nav"
 import { landingFilter, rememberFilter } from "./nav-memory"
 import { OrgKeyDialog } from "./org-fingerprint"
-import { OrgKeyAlerts } from "./org-key"
+import { OrgKeyAlerts, OrgWriteConfirmHost } from "./org-key"
 import { RepromptGate } from "./reprompt-gate"
 import { VaultShellContext } from "./shell-context"
 import { ShortcutsDialog } from "./shortcuts-dialog"
@@ -388,6 +388,7 @@ export function VaultPage() {
       <NavDrawer vault={vault} filter={filter} open={navOpen} onClose={() => setNavOpen(false)} />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <OrgKeyDialog vault={vault} organizationId={orgKeyId} onClose={() => setOrgKeyId(null)} />
+      <OrgWriteConfirmHost />
     </VaultShellContext.Provider>
   )
 }

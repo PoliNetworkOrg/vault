@@ -40,7 +40,8 @@ same model:
   organization or edits get a key of their own, as the current Bitwarden clients do: see
   [Item keys](#item-keys).
 - A fingerprint phrase for each organization's key, six words to compare with another member, with a per-device mark
-  once compared: see [Organization key fingerprints](#organization-key-fingerprints).
+  once compared, asked for before the first save to an organization on each device, and the account's own fingerprint
+  phrase, as every Bitwarden client shows it: see [Organization key fingerprints](#organization-key-fingerprints).
 - Writes into organizations: create an item in an organization's collections, move a personal item into an
   organization (every value encrypted again under its key, attachments and version history included), and change an item's collections,
   as far as the account's access allows. The "Remove individual vault" policy is honoured. Every write is guarded
@@ -110,7 +111,7 @@ client shows a phrase derived from it, to compare with another member in person 
 matching phrase means the same key. The phrase is in the organization's info dialog (the fingerprint button next to
 the organization in the sidebar, or Settings → Organizations). Once compared, "I've compared it" stores a mark on this
 device, inside the organization's key pin, so a different key resets it. Until then the sidebar and the list header
-show a small "Key not compared yet", which never blocks reading or writing.
+show a small "Key not compared yet", which never blocks reading.
 
 The phrase, version 1 (`src/lib/crypto/fingerprint.ts`):
 
@@ -123,6 +124,40 @@ The phrase, version 1 (`src/lib/crypto/fingerprint.ts`):
 Six words carry 77.5 bits. A server that doesn't know the real key can only guess at a phrase; one that learns a
 member's phrase would need a key whose phrase matches it, about 2^77 HKDF evaluations. The phrase depends only on the
 key and the organization id, so every member sees the same words, and they reveal nothing usable about the key.
+
+### Organization trust on each device
+
+Each device keeps a small trust book in localStorage (`src/lib/vault/org-trust.ts`, `org-trust-store.ts`), stored
+under `org-trust:` followed by an HMAC of a fixed label under a key derived from the user key. The server can't
+choose or predict that name, so a server that changes the account's id or email can't hand the device a fresh,
+empty book. Per organization id it holds the key's pin (an HMAC), this device's write confirmation, whether the
+organization is new or gone, and the organization's name encrypted under the user key.
+
+- **The first save to an organization asks.** Creating, moving in, editing, changing collections, restoring a version
+  or Undo: the first one on a device shows the organization's name and fingerprint phrase and asks to compare it with
+  another member. "I've compared it" marks the key compared; "Save without comparing" goes ahead and keeps the nudge;
+  Cancel saves nothing. A key this device can't check against the organization's existing data asks at every save
+  until it is compared. If the book is cleared (by the browser, the user or a `Clear-Site-Data` header), the next save
+  asks again: a missing record is never trusted.
+- **A changed key blocks saving** to that organization until the user, after checking with an owner, trusts the new
+  key. The next save then shows the new phrase.
+- **A look-alike organization blocks saving.** A new organization with the name of one this device already knew
+  (compared without case, extra spaces or Unicode compatibility differences) could be a tampered server's copy, made to
+  collect what members save. Saving to it is blocked until the user reviews it. Homoglyphs from other scripts are not
+  caught: the phrase is the real check.
+- **Comings and goings are reported.** An organization that disappears from the sync, and a new one on a device that
+  already knew others, each get a notice above the list. Neither blocks reading.
+- **No silent routing.** Under the personal-ownership policy, a new item goes to an organization by default only when
+  exactly one is confirmed on this device; otherwise the form asks where to save it.
+
+### Account fingerprint
+
+Settings → "Your fingerprint phrase" shows the phrase an admin compares before confirming a new member, the same one
+every Bitwarden client shows (`src/lib/crypto/account-fingerprint.ts`): the public key is derived from the decrypted
+private key (never taken from the server), then `HKDF-Expand(SHA-256(spki), info = UTF-8(user id), 32 bytes)` is read
+as a big-endian number and turned into five words of the same EFF large wordlist, `mod 7776` from the least
+significant end, joined with `-`. The user id is the access token's `sub`. A known-answer test checks it against
+`bw get fingerprint me` from the official Bitwarden CLI.
 
 ## Development
 

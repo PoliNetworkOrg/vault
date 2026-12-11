@@ -15,7 +15,6 @@ import { CollectionPicker } from "@/features/vault/collection-picker"
 import { announceEdit } from "@/features/vault/history/undo"
 import { ItemIcon } from "@/features/vault/item-icon"
 import { typeIcons } from "@/features/vault/nav"
-import { useGuardedWrite } from "@/features/vault/org-key"
 import { modKey } from "@/features/vault/sidebar"
 import { CipherType, type IdentityField } from "@/lib/api/types"
 import { cn } from "@/lib/cn"
@@ -74,8 +73,7 @@ interface ItemFormProps {
  */
 export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
   const queryClient = useQueryClient()
-  const guarded = useGuardedWrite(vault)
-  const form = useItemForm(target, vault, guarded.run)
+  const form = useItemForm(target, vault)
   const blocker = useUnsavedChanges(form.dirty && form.save.status !== "saving")
   const formRef = useRef<HTMLFormElement>(null)
   const { draft, errors } = form
@@ -312,7 +310,6 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
         </form>
       )}
 
-      {guarded.dialog}
       <ConfirmDialog
         open={blocker.status === "blocked"}
         onCancel={() => blocker.reset?.()}
@@ -326,6 +323,9 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
   )
 }
 
+/** The select's value while no owner is chosen; not an organization id (those are UUIDs) nor "" (My vault). */
+const CHOOSE = "choose"
+
 /**
  * Where a new item goes: My vault or one of the organizations taking new items, starting from the scope being looked
  * at. My vault isn't offered when a policy forbids personal items; an organization whose key changed is listed but
@@ -338,9 +338,11 @@ function OwnerSelect({ form, vault }: { form: ItemFormState; vault: Vault }) {
   return (
     <SelectField
       label="Owner"
-      value={form.owner.organizationId ?? ""}
+      value={form.owner.organizationId === undefined ? CHOOSE : (form.owner.organizationId ?? "")}
+      error={form.errors["owner.organization"]}
       hint={restricted ? "Your organization's policy keeps every item in the organization." : undefined}
       onChange={(event) => {
+        if (event.target.value === CHOOSE) return
         const organizationId = event.target.value || null
         const writable = organizationId ? writableCollections(vault, organizationId) : []
         form.setOwner({
@@ -349,9 +351,16 @@ function OwnerSelect({ form, vault }: { form: ItemFormState; vault: Vault }) {
         })
       }}
     >
+      {form.owner.organizationId === undefined && (
+        <option value={CHOOSE} disabled>
+          Choose an organization
+        </option>
+      )}
       {targets.map((organization) => (
         <option key={organization.id} value={organization.id} disabled={!keyAllowsWrites(organization)}>
-          {keyAllowsWrites(organization) ? organization.name : `${organization.name} (key changed, blocked)`}
+          {keyAllowsWrites(organization)
+            ? organization.name
+            : `${organization.name} (${organization.lookalike ? "under review" : "key changed"}, blocked)`}
         </option>
       ))}
       {!restricted && <option value="">My vault</option>}

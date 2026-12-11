@@ -16,8 +16,9 @@ import { vaultQuery } from "@/lib/vault/query"
 
 /**
  * The organization key's fingerprint phrase (`src/lib/crypto/fingerprint.ts`): members compare it with each other to
- * check they hold the same key, which a tampered server can't fake. Comparing is a nudge, never a gate: reading and
- * writing don't wait for it; the guardrail (`org-trust.ts`) is what blocks a changed key.
+ * check they hold the same key, which a tampered server can't fake. Reading never waits for it. The first write from
+ * this device shows the phrase and asks (`OrgWriteConfirmHost`); "Save without comparing" is allowed there, so the
+ * nudge to compare stays until the user marks the key compared.
  */
 
 /** Whether the organization's row asks the user to compare the phrase: a usable key not compared on this device. */
@@ -40,7 +41,7 @@ function StatusNote({ organization }: { organization: VaultOrganization }) {
       return (
         <p className="text-[13px] text-fg-muted">
           This device couldn't check the key against {name}'s items yet. If the phrases match, marking it compared also
-          makes this device trust the key.
+          makes this device trust the key, for saving too.
         </p>
       )
     case "trusted":
@@ -50,7 +51,11 @@ function StatusNote({ organization }: { organization: VaultOrganization }) {
           Compared on this device.
         </p>
       ) : (
-        <p className="text-[13px] text-fg-muted">Not compared yet on this device.</p>
+        <p className="text-[13px] text-fg-muted">
+          {organization.confirmed === "not-compared"
+            ? "Saved to without comparing on this device."
+            : "Not compared yet on this device."}
+        </p>
       )
     default:
       return null
@@ -58,7 +63,7 @@ function StatusNote({ organization }: { organization: VaultOrganization }) {
 }
 
 /** The phrase as words joined by hyphens; a line may break after a hyphen, never inside a word. */
-function Phrase({ words }: { words: string[] }) {
+export function Phrase({ words }: { words: string[] }) {
   return (
     <p
       aria-label={words.join(" ")}
@@ -123,7 +128,7 @@ export function OrgKeyDialog({
               ...previous,
               organizations: previous.organizations.map((entry) =>
                 entry.id === organization.id
-                  ? { ...entry, compared: true, trust: { status: "trusted" as const } }
+                  ? { ...entry, compared: true, confirmed: "compared" as const, trust: { status: "trusted" as const } }
                   : entry
               ),
             }

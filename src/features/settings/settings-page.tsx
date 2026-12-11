@@ -1,14 +1,16 @@
 import { useQuery } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { ChevronLeft } from "lucide-react"
-import { type ReactNode, useRef, useState } from "react"
+import { ChevronLeft, Copy } from "lucide-react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { InlineAlert } from "@/components/ui/inline-alert"
 import { SegmentedControl } from "@/components/ui/segmented-control"
 import { SelectField } from "@/components/ui/select-field"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { lastVaultLocation } from "@/features/vault/last-location"
-import { OrgKeyDialog, needsComparison } from "@/features/vault/org-fingerprint"
+import { OrgKeyDialog, Phrase, needsComparison } from "@/features/vault/org-fingerprint"
 import {
   CLEAR_DELAYS,
   type ClearDelay,
@@ -18,9 +20,10 @@ import {
   setClearDelay,
 } from "@/lib/clipboard"
 import { useClearDelay } from "@/lib/clipboard-hooks"
+import { copyValue } from "@/lib/copy"
 import { useIdleLock } from "@/lib/hooks/use-idle-lock"
 import { setSingleKeyShortcuts, useSingleKeyShortcuts } from "@/lib/preferences"
-import { getEmail, signOut } from "@/lib/session"
+import { getEmail, getKeys, getUserId, signOut } from "@/lib/session"
 import { THEME_PREFERENCES, setThemePreference, themeLabels, useThemePreference } from "@/lib/theme"
 import { toast } from "@/lib/toast"
 import type { VaultOrganization } from "@/lib/vault/decrypt"
@@ -37,9 +40,73 @@ function SettingsSection({ title, children }: { title: string; children: ReactNo
 
 function keyStatus(organization: VaultOrganization): string {
   if (organization.trust.status === "changed") return "Key changed: saving is blocked"
+  if (organization.lookalike) return "Same name as another organization: saving is blocked"
   if (organization.trust.status === "unavailable") return "Key can't be opened on this device"
-  if (needsComparison(organization)) return "Key not compared yet"
+  if (needsComparison(organization)) {
+    return organization.confirmed === "not-compared" ? "Saved to without comparing the key" : "Key not compared yet"
+  }
   return "Key compared on this device"
+}
+
+/**
+ * The account's fingerprint phrase, as every Bitwarden app shows it (`account-fingerprint.ts`), computed from the
+ * private key this device opened. An admin confirming the user into an organization compares it.
+ */
+function AccountFingerprintSection() {
+  const [words, setWords] = useState<string[] | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let current = true
+    const privateKey = getKeys().privateKey
+    const userId = getUserId()
+    if (!privateKey || !userId) {
+      setFailed(true)
+      return
+    }
+    privateKey.fingerprint(userId).then(
+      (result) => current && setWords(result),
+      (error: unknown) => {
+        console.error(error)
+        if (current) setFailed(true)
+      }
+    )
+    return () => {
+      current = false
+    }
+  }, [])
+
+  return (
+    <SettingsSection title="Your fingerprint phrase">
+      <p className="-mt-2 text-[13px] text-fg-muted">
+        When an admin confirms you as a member of an organization, they compare this phrase with the one their app shows
+        for you. Read it to them in person or over a channel you trust; if it differs, they shouldn't confirm you. It
+        isn't secret, and it is the same in every Bitwarden app.
+      </p>
+      {failed ? (
+        <InlineAlert>This device couldn't compute your fingerprint phrase.</InlineAlert>
+      ) : words ? (
+        <>
+          <Phrase words={words} />
+          <Button
+            size="sm"
+            variant="ghost"
+            className="-mt-2 self-end"
+            onClick={() => void copyValue(words.join("-"), "Fingerprint phrase")}
+          >
+            <Copy aria-hidden />
+            Copy phrase
+          </Button>
+        </>
+      ) : (
+        <div aria-busy className="flex flex-col gap-2 rounded-pn-4 border px-4 py-3.5">
+          <span className="sr-only">Computing the phrase…</span>
+          <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
+      )}
+    </SettingsSection>
+  )
 }
 
 /** Each organization's key fingerprint, to compare with other members (`org-fingerprint.tsx`). */
@@ -60,7 +127,9 @@ function OrganizationsSection() {
               <span className="truncate text-sm font-medium">{organization.name}</span>
               <span
                 className={
-                  organization.trust.status === "changed" ? "text-[13px] text-danger" : "text-[13px] text-fg-muted"
+                  organization.trust.status === "changed" || organization.lookalike
+                    ? "text-[13px] text-danger"
+                    : "text-[13px] text-fg-muted"
                 }
               >
                 {keyStatus(organization)}
@@ -161,6 +230,8 @@ export function SettingsPage() {
             The vault also locks when you reload the page or close the tab. Unlocking needs only your master password.
           </p>
         </SettingsSection>
+
+        <AccountFingerprintSection />
 
         <OrganizationsSection />
 
