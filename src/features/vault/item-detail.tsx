@@ -280,7 +280,9 @@ export function ItemDetail({
       </div>
 
       <div className="flex w-full max-w-[720px] flex-col gap-6 px-4 pt-5 pb-10 shell:px-6 shell:pt-6 wide:px-8 wide:pt-8">
-        <header className="flex flex-col gap-4 shell:flex-row shell:items-start">
+        {/* The actions sit beside the title only when the pane has room for both (a container query, not the
+            window: at 760–900px the pane beside the list is narrower than a phone). */}
+        <header className="flex flex-col gap-4 @lg:flex-row @lg:items-start">
           <div className="flex min-w-0 flex-1 items-center gap-4">
             <ItemIcon item={item} size="lg" />
             <div className="flex min-w-0 flex-col gap-0.5">

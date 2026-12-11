@@ -160,11 +160,14 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
             <h1 className="sr-only shell:not-sr-only shell:text-[13px] shell:font-medium shell:text-fg-muted">
               {title}
             </h1>
-            <div className="flex items-start gap-4">
+            {/* In a narrow pane the icon gives way, so the name field gets the width. */}
+            <div className="flex items-start gap-3 @md:gap-4">
               {item ? (
-                <ItemIcon item={item} size="lg" />
+                <span className="hidden shrink-0 @md:block">
+                  <ItemIcon item={item} size="lg" />
+                </span>
               ) : (
-                <span className="grid size-14 shrink-0 place-items-center rounded-pn-5 bg-sunken text-fg-muted shadow-media">
+                <span className="hidden size-14 shrink-0 place-items-center rounded-pn-5 bg-sunken text-fg-muted shadow-media @md:grid">
                   <TypeIcon aria-hidden className="size-7" />
                 </span>
               )}
@@ -180,7 +183,7 @@ export function ItemForm({ target, vault, onSaved, onCancel }: ItemFormProps) {
                   inputClassName="h-11 text-lg font-semibold pointer-fine:text-lg"
                   {...privateInput}
                 />
-                <div className="grid grid-cols-1 gap-3 shell:grid-cols-2">
+                <div className="grid grid-cols-1 gap-3 @lg:grid-cols-2">
                   <SelectField
                     label="Folder"
                     value={draft.folderId ?? ""}
@@ -451,7 +454,7 @@ function IdentitySection({ form, draft }: { form: ItemFormState; draft: ItemDraf
     <>
       {identityGroups.map((group) => (
         <Section key={group.title} title={group.title}>
-          <div className="grid grid-cols-1 gap-4 shell:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
             {group.fields.map((field) => {
               const props = {
                 label: identityLabels[field],

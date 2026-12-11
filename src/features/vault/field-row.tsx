@@ -75,8 +75,9 @@ const rowClass =
 /** The copy icon fades in on hover and focus where there is a mouse; on touch screens it is always there. */
 const hoverAction =
   "can-hover:opacity-0 can-hover:group-hover/field:opacity-100 can-hover:group-focus-within/field:opacity-100"
+/** On touch screens the value's hit area grows to 44px tall (a transparent ::before), without moving the text. */
 const valueButton =
-  "-mx-1 -my-0.5 max-w-full cursor-pointer rounded-pn-1 px-1 py-0.5 text-left text-sm [overflow-wrap:anywhere]"
+  "relative -mx-1 -my-0.5 max-w-full cursor-pointer rounded-pn-1 px-1 py-0.5 text-left text-sm [overflow-wrap:anywhere] pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-2.5"
 
 export type FieldKind = "text" | "mono" | "secret" | "multiline" | "uri"
 

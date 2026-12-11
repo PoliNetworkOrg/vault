@@ -3,6 +3,8 @@ import { createContext, useContext } from "react"
 /** What the vault's chrome (sidebar, rail, top bar, menus, palette) can ask the page to do. */
 export interface VaultShell {
   openPalette: () => void
+  /** Phone: opens the navigation drawer (every filter, folder, collection and Trash). */
+  openNav: () => void
   openShortcuts: () => void
   sync: () => void
   syncing: boolean

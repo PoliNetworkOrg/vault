@@ -54,7 +54,7 @@ export function SettingsPage() {
   }
 
   return (
-    <main className="min-h-dvh bg-bg px-4 pt-4 pb-16 shell:px-8 shell:pt-8">
+    <main className="min-h-dvh bg-bg px-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))] shell:px-8 shell:pt-[calc(2rem+env(safe-area-inset-top))]">
       <div className="mx-auto flex max-w-[640px] flex-col gap-6">
         <div className="flex flex-col gap-1">
           <Link

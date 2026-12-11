@@ -1,14 +1,22 @@
 import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useRef, useState } from "react"
+import { type FormEvent, useEffect, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
 import { InlineAlert } from "@/components/ui/inline-alert"
+import { Spinner } from "@/components/ui/spinner"
 import { TextField } from "@/components/ui/text-field"
 import { ApiError } from "@/lib/api/client"
-import { sendEmailLoginCode } from "@/lib/api/identity"
+import {
+  type SsoAvailability,
+  type TwoFactorInput,
+  isSsoRequired,
+  sendEmailLoginCode,
+  ssoAvailability,
+} from "@/lib/api/identity"
 import { errorMessage, messages } from "@/lib/errors"
 import { formText } from "@/lib/form"
-import { type SignInAttempt, completeSignIn, startSignIn } from "@/lib/session"
+import { pendingInvite } from "@/lib/invite"
+import { type SignInAttempt, beginSso, completeSignIn, startSignIn } from "@/lib/session"
 
 import { AuthLayout, selectField } from "./auth-layout"
 
@@ -34,8 +42,10 @@ export function LoginPage() {
   if (attempt && providers.length > 0) {
     return (
       <TwoFactorStep
-        attempt={attempt}
+        description={`Signed in as ${attempt.email}. One more step.`}
         providers={providers}
+        verify={async (twoFactor) => (await completeSignIn(attempt, twoFactor)).status === "signed-in"}
+        sendEmailCode={() => sendEmailLoginCode({ email: attempt.email, passwordHash: attempt.passwordHash })}
         onBack={() => {
           setAttempt(null)
           setProviders([])
@@ -71,7 +81,15 @@ function CredentialsStep({
   const [pending, setPending] = useState(false)
   const [fieldError, setFieldError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [ssoRequired, setSsoRequired] = useState(false)
   const passwordRef = useRef<HTMLInputElement>(null)
+  const sso = useSsoAvailability()
+  const [invite] = useState(pendingInvite)
+  const inviteNotice = invite && (
+    <InlineAlert tone="info">
+      Sign in to accept the invitation to {invite.organizationName || "an organization"}.
+    </InlineAlert>
+  )
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -88,6 +106,8 @@ function CredentialsStep({
       if (isWrongCredentials(caught)) {
         setFieldError(messages.wrongCredentials)
         selectField(passwordRef.current)
+      } else if (isSsoRequired(caught)) {
+        setSsoRequired(true)
       } else {
         console.error(caught)
         setError(errorMessage(caught, "sign-in"))
@@ -97,11 +117,34 @@ function CredentialsStep({
     }
   }
 
+  if (!sso) {
+    return (
+      <AuthLayout title="Sign in" description="Your vault is decrypted in this browser.">
+        <div className="flex justify-center py-4 text-fg-muted" aria-label="Loading">
+          <Spinner />
+        </div>
+      </AuthLayout>
+    )
+  }
+
+  if (sso.only || ssoRequired) {
+    return (
+      <AuthLayout
+        title="Sign in"
+        description="Sign in with your organization account, then unlock your vault with your master password. The server never sees your master password."
+      >
+        {inviteNotice}
+        <SsoButton variant="primary" />
+      </AuthLayout>
+    )
+  }
+
   return (
     <AuthLayout
       title="Sign in"
       description="Your vault is decrypted in this browser. The server never sees your master password."
     >
+      {inviteNotice}
       <form onSubmit={submit} className="flex flex-col gap-4">
         <TextField label="Email" name="email" type="email" autoComplete="username" required autoFocus />
         <TextField
@@ -120,18 +163,75 @@ function CredentialsStep({
           {pending ? "Signing in…" : "Sign in"}
         </Button>
       </form>
+      {sso.enabled && <SsoButton variant="outline" />}
     </AuthLayout>
   )
 }
 
-function TwoFactorStep({
-  attempt,
+let availability: Promise<SsoAvailability> | null = null
+
+/**
+ * Whether the server offers single sign-on, and whether it refuses master password sign-in; asked once per page load.
+ * Not in the query cache, which is cleared on sign-out while this page mounts. When the server can't be asked, the
+ * password form is shown.
+ */
+function useSsoAvailability(): SsoAvailability | null {
+  const [value, setValue] = useState<SsoAvailability | null>(null)
+  useEffect(() => {
+    let active = true
+    availability ??= ssoAvailability().catch((error: unknown) => {
+      console.error(error)
+      availability = null
+      return { enabled: false, only: false }
+    })
+    void availability.then((result) => active && setValue(result))
+    return () => {
+      active = false
+    }
+  }, [])
+  return value
+}
+
+/** Leaves the page for the server's single sign-on; comes back at `/#/sso`. */
+function SsoButton({ variant }: { variant: "primary" | "outline" }) {
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function start() {
+    setPending(true)
+    setError(null)
+    try {
+      await beginSso()
+    } catch (caught) {
+      console.error(caught)
+      setError(errorMessage(caught, "sso"))
+      setPending(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      {error && <InlineAlert>{error}</InlineAlert>}
+      <Button variant={variant} loading={pending} onClick={start}>
+        {pending ? "Redirecting…" : "Sign in with single sign-on"}
+      </Button>
+    </div>
+  )
+}
+
+/** The second step of a password or single sign-on sign-in. `verify` resolves false when the code was refused. */
+export function TwoFactorStep({
+  description,
   providers,
+  verify,
+  sendEmailCode,
   onBack,
   onDone,
 }: {
-  attempt: SignInAttempt
+  description: string
   providers: number[]
+  verify: (twoFactor: TwoFactorInput) => Promise<boolean>
+  sendEmailCode: () => Promise<void>
   onBack: () => void
   onDone: () => void
 }) {
@@ -165,8 +265,7 @@ function TwoFactorStep({
     setFieldError(null)
     setError(null)
     try {
-      const result = await completeSignIn(attempt, { provider: provider!, token, remember: false })
-      if (result.status === "signed-in") onDone()
+      if (await verify({ provider: provider!, token, remember: false })) onDone()
       else {
         setFieldError(messages.wrongCode)
         selectField(tokenRef.current)
@@ -188,7 +287,7 @@ function TwoFactorStep({
   async function sendEmail() {
     setError(null)
     try {
-      await sendEmailLoginCode(attempt.email, attempt.passwordHash)
+      await sendEmailCode()
       setEmailSent(true)
     } catch (caught) {
       console.error(caught)
@@ -197,7 +296,7 @@ function TwoFactorStep({
   }
 
   return (
-    <AuthLayout title="Two-step login" description={`Signed in as ${attempt.email}. One more step.`}>
+    <AuthLayout title="Two-step login" description={description}>
       <form onSubmit={submit} className="flex flex-col gap-4">
         <TextField
           key={provider}

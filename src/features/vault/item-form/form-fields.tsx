@@ -29,12 +29,20 @@ export function Section({ title, children }: { title?: string; children: ReactNo
   )
 }
 
-/** A text input with buttons beside it, top-aligned with the input whatever the label or error below. */
+/**
+ * A text input with buttons beside it, top-aligned with the input whatever the label or error below. A row's buttons
+ * (move, remove) go under the input in a narrow pane, where three 44px targets would leave the input too little room.
+ */
 function WithButtons({ children, buttons, row }: { children: ReactNode; buttons: ReactNode; row?: boolean }) {
   return (
-    <div data-row={row || undefined} className="flex items-start gap-1">
+    <div
+      data-row={row || undefined}
+      className={cn("flex items-start gap-1", row && "@max-md:flex-col @max-md:items-stretch")}
+    >
       <div className="min-w-0 flex-1">{children}</div>
-      <div className="mt-[26px] flex shrink-0 items-center">{buttons}</div>
+      <div className={cn("mt-[26px] flex shrink-0 items-center", row && "@max-md:mt-0 @max-md:self-end")}>
+        {buttons}
+      </div>
     </div>
   )
 }
@@ -77,7 +85,7 @@ export function PasswordInput({
             size="sm"
             aria-expanded={generating}
             onClick={() => setGenerating(!generating)}
-            className="pointer-coarse:size-9"
+            className="pointer-coarse:size-11"
           >
             <Dices />
           </IconButton>

@@ -66,7 +66,7 @@ export function PasswordGenerator({ onUse, onClose }: { onUse: (password: string
           className="accent-[var(--pn-accent-solid)]"
         />
       </div>
-      <div className="grid grid-cols-1 gap-x-6 gap-y-3 shell:grid-cols-2">
+      <div className="grid grid-cols-1 gap-x-6 gap-y-3 @lg:grid-cols-2">
         <Switch label="A–Z" checked={options.uppercase} onChange={(uppercase) => change({ uppercase })} />
         <Switch label="a–z" checked={options.lowercase} onChange={(lowercase) => change({ lowercase })} />
         <Switch label="0–9" checked={options.digits} onChange={(digits) => change({ digits })} />

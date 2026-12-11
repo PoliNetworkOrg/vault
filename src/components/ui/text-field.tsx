@@ -84,13 +84,13 @@ export function TextField({
             fieldControl,
             "h-10 pointer-coarse:h-11",
             trailingCount === 1 && "pr-11",
-            trailingCount === 2 && "pr-20",
+            trailingCount === 2 && "pr-20 pointer-coarse:pr-[5.5rem]",
             inputClassName
           )}
           {...props}
         />
         {trailingCount > 0 && (
-          <div className="absolute inset-y-0 right-1 flex items-center gap-0.5">
+          <div className="absolute inset-y-0 right-1 flex items-center gap-0.5 pointer-coarse:right-0 pointer-coarse:gap-0">
             {canReveal && (
               <button
                 type="button"
@@ -99,7 +99,7 @@ export function TextField({
                 data-tooltip={revealed ? "Hide" : "Show"}
                 aria-controls={inputId}
                 onClick={() => setRevealed(!revealed)}
-                className="inline-flex size-8 items-center justify-center rounded-pn-2 text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:size-9 [&_svg]:size-4"
+                className="inline-flex size-8 items-center justify-center rounded-pn-2 text-fg-muted transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:size-11 [&_svg]:size-4"
               >
                 {revealed ? <EyeOff aria-hidden /> : <Eye aria-hidden />}
               </button>
