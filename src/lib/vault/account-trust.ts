@@ -64,3 +64,18 @@ export async function checkAccountId(
     ? { status: "pinned", origin: account.origin }
     : { status: "changed" }
 }
+
+/**
+ * Item keys are sticky (A-08): once this device has seen the account's server store them, it never writes an item
+ * without one again, whatever the server reports later (`itemKeysEnabled`). Recorded in the trust book.
+ */
+export async function rememberItemKeySupport(pinKey: CryptoKey, store: TrustStore = trustStore): Promise<void> {
+  const namespace = await trustNamespace(pinKey)
+  const book = store.load(namespace) ?? { orgs: {} }
+  if (book.itemKeys) return
+  store.save(namespace, { ...book, itemKeys: true })
+}
+
+export async function itemKeySupportSeen(pinKey: CryptoKey, store: TrustStore = trustStore): Promise<boolean> {
+  return store.load(await trustNamespace(pinKey))?.itemKeys === true
+}

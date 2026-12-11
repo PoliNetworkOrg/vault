@@ -11,7 +11,9 @@ COPY . .
 # The published image is built for PoliNetwork, which signs in only with single sign-on; build with
 # `--build-arg VITE_SSO_ONLY=false` for a server that signs in with the master password.
 ARG VITE_SSO_ONLY=true
-RUN VITE_SSO_ONLY=${VITE_SSO_ONLY} pnpm build
+# Every item written gets a key of its own: a server can't make this client write items without one (see the README).
+ARG VITE_REQUIRE_ITEM_KEYS=true
+RUN VITE_SSO_ONLY=${VITE_SSO_ONLY} VITE_REQUIRE_ITEM_KEYS=${VITE_REQUIRE_ITEM_KEYS} pnpm build
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS runner
 # Where the Vaultwarden server answers, without a trailing slash.

@@ -139,8 +139,15 @@ encryption, server version 2024.2.0 and later):
   is wrong is dropped, as it is from the view. Otherwise a value the server moved into the website would come out of
   the change looking verified. Bitwarden's apps hide a website without a checksum on an item with a key: typing the
   website again in the item form gives it a checksum.
-- The gate is the server's reported version (`/api/config`, 2024.2.0 or later, as the Bitwarden clients check it).
-  If it can't be read, items are written without a key of their own, which every server and client still reads.
+- The gate is the server's reported version (`/api/config`, 2024.2.0 or later, as the Bitwarden clients check it),
+  and it only goes one way. Once a device has seen the account's server store item keys, it records so in its trust
+  book and never writes an item without one again: a server that later reports an older version, or doesn't answer,
+  gets its writes refused instead. Items without keys keep every value under one key with nothing tying a value to
+  its item, which is what a malicious server needs to move values between items (see the move guard above). The
+  published image is built with `VITE_REQUIRE_ITEM_KEYS=true` (the `Dockerfile` default), which refuses keyless writes
+  from the start; elsewhere (`pnpm build`), a server that never reported item keys gets items without them, which
+  every server and client reads. An item the move guard refuses is still edited without a key: the alternative would
+  be to refuse the edit.
 
 ## Organization key fingerprints
 

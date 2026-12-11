@@ -15,6 +15,7 @@ let userKey: SymmetricKey
 
 vi.mock("@/lib/session", () => ({
   getKeys: () => ({ userKey, privateKey: null, localPasswordHash: "" }),
+  getStatus: () => "unlocked",
   getEmail: () => "tester@example.org",
   authedFetch: (path: string, init?: RequestInit) => server.handle(path, init),
 }))

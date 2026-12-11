@@ -99,7 +99,9 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   edit get a 64-byte item key from `crypto.getRandomValues`, wrapped as a type 2 EncString under the owner's key (the
   user key, or the organization key from `orgWriteKey`) by `newItemKey` (`src/lib/vault/item-key.ts`); only 64-byte
   item keys are accepted. Gate: the server's `/api/config` version is 2024.2.0 or later (`itemKeysEnabled`, as the
-  Bitwarden clients check it); if it can't be read, write without item keys, never guess. Re-keying an item
+  Bitwarden clients check it), only upwards: once seen, `itemKeys` in the trust book makes it sticky, and a build with
+  `VITE_REQUIRE_ITEM_KEYS=true` (the image) requires it. Then a server reporting otherwise gets its writes refused
+  (`ItemKeysRefusedError`), never a keyless item; never let the server's answer turn item keys off. Re-keying an item
   (`rekeyItem`) re-encrypts the whole encrypted item as the server sent it, after the move guard above, and re-wraps
   its checked history files in the same request (`attachments2`); anything the guard refuses or a value that doesn't
   open refuses the move into an organization, and makes an edit go ahead without migrating. A migrating edit keeps the history order below, with

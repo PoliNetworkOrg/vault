@@ -10,11 +10,12 @@
  * This is how current Bitwarden clients write every item: their SDK gives an item without a key a new one whenever it
  * encrypts it (a new item, an edit, a move into an organization). Older clients did so only with the server's
  * `enableCipherKeyEncryption` flag on a server from 2024.2.0, the first to store the field; current ones no longer
- * look at a flag. This client follows the server version: a server older than `ITEM_KEY_MIN_SERVER_VERSION`, or one
- * whose version can't be read, gets items without keys, which every client reads.
+ * look at a flag. This client follows the server version, but only upwards (`itemKeysEnabled`): once seen on a
+ * device, or in a build that requires them, item keys are never dropped.
  */
 import { apiFetch } from "@/lib/api/client"
 import type { CipherLoginUri } from "@/lib/api/types"
+import { REQUIRE_ITEM_KEYS } from "@/lib/build-config"
 import {
   DecryptionError,
   EncType,
@@ -24,9 +25,12 @@ import {
   parseEncString,
 } from "@/lib/crypto/enc-string"
 import { type SymmetricKey, importAuthenticatedKey } from "@/lib/crypto/symmetric-key"
+import { getKeys, getStatus } from "@/lib/session"
 import { UserFacingError } from "@/lib/user-error"
 
+import { itemKeySupportSeen, rememberItemKeySupport } from "./account-trust"
 import { HISTORY_FILE_NAME } from "./history-file-name"
+import { type TrustStore, trustStore } from "./org-trust-store"
 import type { MovableAttachment } from "./share-guard"
 import { decryptUri } from "./uri-checksum"
 
@@ -48,11 +52,8 @@ export function serverStoresItemKeys(version: unknown): boolean {
 
 let support: Promise<boolean> | null = null
 
-/**
- * Whether new items, moves and edits give items their own key, from the server's version (`/api/config`, asked once
- * per page). When the server can't be asked, items are written without keys and the next write asks again.
- */
-export function itemKeysEnabled(): Promise<boolean> {
+/** What the server says, asked once per page; a failure isn't kept, so the next write asks again. */
+function serverSupport(): Promise<boolean> {
   support ??= apiFetch<{ version?: unknown }>("/api/config").then(
     (config) => serverStoresItemKeys(config.version),
     (error: unknown) => {
@@ -62,6 +63,49 @@ export function itemKeysEnabled(): Promise<boolean> {
     }
   )
   return support
+}
+
+/** A write that would give an item no key of its own, where this client doesn't allow that. Nothing was sent. */
+export class ItemKeysRefusedError extends UserFacingError {}
+
+export interface ItemKeyPolicy {
+  /** Item keys are mandatory in this build (`REQUIRE_ITEM_KEYS`). */
+  required: boolean
+  /** The pin key of the unlocked account, for the trust book; null when locked. */
+  pinKey: CryptoKey | null
+  store?: TrustStore
+}
+
+const currentPolicy = (): ItemKeyPolicy => ({
+  required: REQUIRE_ITEM_KEYS,
+  pinKey: getStatus() === "unlocked" ? (getKeys().pinKey ?? null) : null,
+})
+
+/**
+ * Whether new items, moves and edits give items their own key. The server's version (`/api/config`) can only turn
+ * them on: once this device has seen the server store item keys it remembers so in the trust book, and a build that
+ * requires them (`VITE_REQUIRE_ITEM_KEYS`, the published image) never falls back. Then a server that reports an
+ * older version, or doesn't answer, gets its writes refused (`ItemKeysRefusedError`) rather than a keyless item,
+ * which would keep every value under one key with nothing tying them to their item (A-08). Elsewhere such a server
+ * gets items without keys, which every client reads.
+ */
+export async function itemKeysEnabled(policy: ItemKeyPolicy = currentPolicy()): Promise<boolean> {
+  const store = policy.store ?? trustStore
+  if (await serverSupport()) {
+    if (policy.pinKey) await rememberItemKeySupport(policy.pinKey, store)
+    return true
+  }
+  if (policy.required) {
+    throw new ItemKeysRefusedError(
+      "The server doesn't say it stores item keys, which this app requires, so nothing was saved. Try again later."
+    )
+  }
+  if (policy.pinKey && (await itemKeySupportSeen(policy.pinKey, store))) {
+    throw new ItemKeysRefusedError(
+      "The server no longer says it stores item keys, as it did before on this device, so nothing was saved."
+    )
+  }
+  return false
 }
 
 /** Forgets the server's answer (tests, or a client pointed at another server). */

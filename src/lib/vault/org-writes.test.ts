@@ -16,6 +16,7 @@ let current: Cipher | null = null
 
 vi.mock("@/lib/session", () => ({
   getKeys: () => ({ userKey, privateKey: null, localPasswordHash: "" }),
+  getStatus: () => "unlocked",
   authedFetch: (path: string, init?: RequestInit) => {
     const call = `${init?.method ?? "GET"} ${path}`
     sent.push(call)

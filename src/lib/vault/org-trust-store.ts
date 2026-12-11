@@ -21,7 +21,8 @@ import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
  * - `lookalike`: it appeared with the same name as an organization this device already knew. Writes stay blocked
  *   until the user reviews it.
  *
- * Beside the organizations, `account` pins the account's user id (`account-trust.ts`).
+ * Beside the organizations, `account` pins the account's user id and `itemKeys` records that the server stores item
+ * keys (`account-trust.ts`).
  *
  * **Missing records.** The server can make storage disappear (a `Clear-Site-Data` header where the client shares its
  * origin, or simply by serving the client). A missing record therefore never means trusted: it is a first sighting,
@@ -53,6 +54,8 @@ export interface TrustBook {
   orgs: Record<string, OrgRecord>
   /** The account's user id as this device first saw it (`account-trust.ts`); absent until then. */
   account?: AccountPin | null
+  /** This device has seen the server store item keys: it never writes an item without one again (`item-key.ts`). */
+  itemKeys?: true
 }
 
 const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
@@ -113,7 +116,11 @@ export function parseBook(stored: string | null): TrustBook | null {
       if (record) orgs[id] = record
     }
     const account = parseAccountPin("account" in parsed ? parsed.account : null)
-    return account ? { orgs, account } : { orgs }
+    return {
+      orgs,
+      ...(account && { account }),
+      ...("itemKeys" in parsed && parsed.itemKeys === true && { itemKeys: true as const }),
+    }
   } catch (error) {
     console.error(error)
     return null
@@ -131,7 +138,12 @@ export function serializeBook(book: TrustBook): string {
       ...(record.lookalike && { lookalike: true }),
     }
   }
-  return JSON.stringify({ v: 1, orgs, ...(book.account && { account: book.account }) })
+  return JSON.stringify({
+    v: 1,
+    orgs,
+    ...(book.account && { account: book.account }),
+    ...(book.itemKeys && { itemKeys: true }),
+  })
 }
 
 /** A pin record of the old layout: the bare pin, or `{"pin":…,"compared":true}`. Anything else is none. */

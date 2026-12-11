@@ -10,6 +10,7 @@ import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 import { emptyDraft } from "./draft"
 import {
+  ItemKeysRefusedError,
   ShareRefusedError,
   itemKeysEnabled,
   newItemKey,
@@ -17,6 +18,8 @@ import {
   resetItemKeySupport,
   serverStoresItemKeys,
 } from "./item-key"
+import { derivePinKey } from "./org-trust"
+import { createTrustStore } from "./org-trust-store"
 import { buildCipherRequest } from "./payload"
 import { decryptUri } from "./uri-checksum"
 
@@ -245,5 +248,77 @@ describe("the server gate", () => {
     answer = () => new Response(JSON.stringify({ version: "2023.1.0" }))
     expect(await itemKeysEnabled()).toBe(false)
     expect(calls).toHaveLength(3)
+  })
+})
+
+describe("item keys only go one way (A-08)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    resetItemKeySupport()
+  })
+
+  /** A server whose `/api/config` reports `version`, or fails when it is null. */
+  function server(version: string | null) {
+    resetItemKeySupport()
+    vi.stubGlobal("fetch", async () =>
+      version === null ? new Response("", { status: 500 }) : new Response(JSON.stringify({ version }))
+    )
+  }
+
+  async function account() {
+    const data = new Map<string, string>()
+    const storage = {
+      get length() {
+        return data.size
+      },
+      key: (index: number) => [...data.keys()][index] ?? null,
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+      removeItem: (key: string) => void data.delete(key),
+      clear: () => data.clear(),
+    }
+    return {
+      pinKey: await derivePinKey(new Uint8Array(node.randomBytes(64))),
+      store: createTrustStore(() => storage),
+    }
+  }
+
+  const quietly = async <T>(run: () => Promise<T>): Promise<T> => {
+    const errors = console.error
+    console.error = () => undefined
+    try {
+      return await run()
+    } finally {
+      console.error = errors
+    }
+  }
+
+  it("once seen on this device, never falls back for a server that reports an older version or fails", async () => {
+    const { pinKey, store } = await account()
+    const policy = { required: false, pinKey, store }
+    server("2023.1.0")
+    expect(await itemKeysEnabled(policy)).toBe(false)
+    server("2026.6.0")
+    expect(await itemKeysEnabled(policy)).toBe(true)
+    server("2023.1.0")
+    await expect(itemKeysEnabled(policy)).rejects.toBeInstanceOf(ItemKeysRefusedError)
+    server(null)
+    await expect(quietly(() => itemKeysEnabled(policy))).rejects.toBeInstanceOf(ItemKeysRefusedError)
+    // Another account on the same device has its own record.
+    const other = await account()
+    expect(await itemKeysEnabled({ required: false, pinKey: other.pinKey, store })).toBe(false)
+  })
+
+  it("in a build that requires them, refuses rather than write an item without a key", async () => {
+    const { pinKey, store } = await account()
+    server("2023.1.0")
+    await expect(itemKeysEnabled({ required: true, pinKey, store })).rejects.toBeInstanceOf(ItemKeysRefusedError)
+    await expect(itemKeysEnabled({ required: true, pinKey: null })).rejects.toBeInstanceOf(ItemKeysRefusedError)
+    server(null)
+    await expect(quietly(() => itemKeysEnabled({ required: true, pinKey, store }))).rejects.toBeInstanceOf(
+      ItemKeysRefusedError
+    )
+    server("2026.6.0")
+    expect(await itemKeysEnabled({ required: true, pinKey, store })).toBe(true)
   })
 })
