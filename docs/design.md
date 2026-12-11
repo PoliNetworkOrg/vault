@@ -629,15 +629,17 @@ Organizations are where PoliNetwork keeps its shared items, so they come first.
   and for a key that can't be checked a warning `InlineAlert` saying why and that every save asks until it is
   compared. Buttons: Cancel (focused) and a primary "I've compared it" on the right, a ghost "Save without comparing"
   on the left (on phones, a full-width row under the other two). Cancel and Esc save nothing ("Nothing was saved.").
-- **Look-alike organization.** A danger `InlineAlert` "Another organization called {name} appeared. This device
-  already knew one with that name, so saving to the new one is blocked." with Review, which opens `LookalikeDialog`
-  ("Is {name} who it says it is?", ShieldAlert): what a tampered server could do, a required checkbox "An owner told
-  me {name} is a new organization", "Keep blocking" (default) and a danger "Allow saving to it".
+- **Look-alike organization.** A danger `InlineAlert` "**Another organization called {name}**, a name another
+  organization already has. Saving to it is blocked until you review it." (for a rename, "**{old} is now called
+  {name}**, …") with Review, which opens `LookalikeDialog` ("Is {name} who it says it is?", ShieldAlert): what a
+  tampered server could do, a required checkbox "An owner of {name} told me this organization is theirs", "Keep
+  blocking" (default) and a danger "Allow saving to it".
 - **Organizations that come and go.** One warning `InlineAlert` for every organization that disappeared from the sync
   ("{A, B and C} are no longer in your vault. If you didn't leave them, tell an admin: the server may be hiding them
   from you.") and one info alert for the new ones on a device that already knew others ("You're now in {name}. If you
-  didn't expect to join it, don't save anything there and ask an admin."), each with a single Dismiss. Alerts stack
-  most serious first: changed key, look-alike, gone, new.
+  didn't expect to join it, don't save anything there and ask an admin."), and one info alert for renames ("{old} is
+  now called {name}. If you didn't expect this rename, ask an admin before saving there."), each with a single Dismiss.
+  Alerts stack most serious first: changed key, look-alike, gone, renamed, new.
 - **Key fingerprint.** Each available organization's sidebar row has a trailing 28px button (36px wide on touch, the
   row's height) that opens `OrgKeyDialog` (`src/features/vault/org-fingerprint.tsx`), also reached from Settings →
   Organizations. The dialog (FingerprintPattern in the header) says "Compare this phrase with another member, in person

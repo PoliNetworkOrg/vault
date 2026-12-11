@@ -187,12 +187,14 @@ organization is new or gone, and the organization's name encrypted under the use
   asks again: a missing record is never trusted.
 - **A changed key blocks saving** to that organization until the user, after checking with an owner, trusts the new
   key. The next save then shows the new phrase.
-- **A look-alike organization blocks saving.** A new organization with the name of one this device already knew
-  (compared without case, extra spaces or Unicode compatibility differences) could be a tampered server's copy, made to
-  collect what members save. Saving to it is blocked until the user reviews it. Homoglyphs from other scripts are not
-  caught: the phrase is the real check.
-- **Comings and goings are reported.** An organization that disappears from the sync, and a new one on a device that
-  already knew others, each get a notice above the list. Neither blocks reading.
+- **A look-alike organization blocks saving.** An organization that takes a name already in use (compared without
+  case, extra spaces or Unicode compatibility differences) could be a tampered server's copy, made to collect what
+  members save: a new one with the name of an organization this device knew, a known one renamed to another's name,
+  or two first seen together with one name (both are flagged: the device can't tell which is real). Saving to it is
+  blocked until the user reviews it. Homoglyphs from other scripts are not caught: the phrase is the real check.
+- **Comings, goings and renames are reported.** An organization that disappears from the sync, a renamed one ("X is
+  now called Y"), and a new one on a device that already knew others each get a notice above the list. None blocks
+  reading.
 - **No silent routing.** Under the personal-ownership policy, a new item goes to an organization by default only when
   exactly one is confirmed on this device; otherwise the form asks where to save it.
 

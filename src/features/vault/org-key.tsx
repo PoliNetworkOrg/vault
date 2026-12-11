@@ -170,19 +170,20 @@ function LookalikeDialog({ organization, onClose }: { organization: VaultOrganiz
       description={
         <div className="flex flex-col gap-2">
           <p>
-            This device already knew an organization called {name}, and this one is a different organization with the
-            same name. A tampered server could create it to collect what you save, and hide the real one.
+            Another organization, in your vault now or one this device knew, is also called {name}, and this one is new
+            or was just renamed to that name. A tampered server could create or rename an organization to collect what
+            you save, and hide the real one.
           </p>
           <p>
-            Its items stay readable. Ask an owner of {name} whether they created a new organization with this name
-            before you allow saving to it.
+            Its items stay readable. Ask an owner of {name} whether this organization is theirs before you allow saving
+            to it.
           </p>
         </div>
       }
     >
       <Checkbox
         name="confirm"
-        label={`An owner told me ${name} is a new organization`}
+        label={`An owner of ${name} told me this organization is theirs`}
         checked={checked}
         onChange={(event) => setChecked(event.target.checked)}
         required
@@ -207,7 +208,7 @@ function useAcknowledge() {
           ? {
               ...previous,
               organizations: previous.organizations.map((entry) =>
-                ids.includes(entry.id) ? { ...entry, isNew: false } : entry
+                ids.includes(entry.id) ? { ...entry, isNew: false, renamedFrom: null } : entry
               ),
               departedOrganizations: previous.departedOrganizations.filter((entry) => !ids.includes(entry.id)),
             }
@@ -225,8 +226,9 @@ const listNames = (names: string[]) => listFormat.format(names)
 
 /**
  * Alerts above the list, most serious first: a changed key, a look-alike organization (both block saving to it, one
- * alert each, with its own review), organizations that disappeared, and ones that are new on this device (one alert
- * for each group, dismissed together, so a sync that changes several doesn't push the list off a phone's screen).
+ * alert each, with its own review), organizations that disappeared, renamed ones, and ones that are new on this device
+ * (one alert for each group, dismissed together, so a sync that changes several doesn't push the list off a phone's
+ * screen).
  */
 export function OrgKeyAlerts({ vault }: { vault: Vault }) {
   const [reviewing, setReviewing] = useState<VaultOrganization | null>(null)
@@ -237,13 +239,17 @@ export function OrgKeyAlerts({ vault }: { vault: Vault }) {
     (organization) => organization.lookalike && organization.trust.status !== "changed"
   )
   const fresh = vault.organizations.filter((organization) => organization.isNew && !organization.lookalike)
+  const renamed = vault.organizations.filter(
+    (organization) => organization.renamedFrom !== null && !organization.isNew && !organization.lookalike
+  )
   const departed = vault.departedOrganizations
   const dismiss = (ids: string[]) => (
     <Button size="sm" variant="ghost" onClick={() => void acknowledge(ids)}>
       Dismiss
     </Button>
   )
-  if (changed.length + lookalikes.length + fresh.length + departed.length === 0 && !reviewing && !reviewingLookalike) {
+  const notices = changed.length + lookalikes.length + fresh.length + renamed.length + departed.length
+  if (notices === 0 && !reviewing && !reviewingLookalike) {
     return null
   }
   return (
@@ -278,8 +284,12 @@ export function OrgKeyAlerts({ vault }: { vault: Vault }) {
           }
         >
           <p>
-            <strong className="font-semibold">Another organization called {organization.name}</strong> appeared. This
-            device already knew one with that name, so saving to the new one is blocked.
+            <strong className="font-semibold">
+              {organization.renamedFrom === null
+                ? `Another organization called ${organization.name}`
+                : `${organization.renamedFrom} is now called ${organization.name}`}
+            </strong>
+            , a name another organization already has. Saving to it is blocked until you review it.
           </p>
         </InlineAlert>
       ))}
@@ -292,6 +302,20 @@ export function OrgKeyAlerts({ vault }: { vault: Vault }) {
             {departed.length === 1 ? "is" : "are"} no longer in your vault. If you didn't leave{" "}
             {departed.length === 1 ? "it" : "them"}, tell an admin: the server may be hiding{" "}
             {departed.length === 1 ? "it" : "them"} from you.
+          </p>
+        </InlineAlert>
+      )}
+      {renamed.length > 0 && (
+        <InlineAlert tone="info" action={dismiss(renamed.map((organization) => organization.id))}>
+          <p>
+            <strong className="font-semibold">
+              {listNames(
+                renamed.map((organization) => `${organization.renamedFrom} is now called ${organization.name}`)
+              )}
+              .
+            </strong>{" "}
+            If you didn't expect {renamed.length === 1 ? "this rename" : "these renames"}, ask an admin before saving
+            there.
           </p>
         </InlineAlert>
       )}

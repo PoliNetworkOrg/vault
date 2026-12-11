@@ -44,6 +44,7 @@ const INFO = "PoliNetwork Vault organization key pin v1"
 const NAMESPACE_LABEL = "pnvault org-trust namespace v1"
 const ORG = "6f1c0a4e-0000-4000-8000-000000000001"
 const OTHER = "6f1c0a4e-0000-4000-8000-000000000002"
+const THIRD = "6f1c0a4e-0000-4000-8000-000000000003"
 
 const nodePinKey = (userKey: Buffer) => Buffer.from(node.hkdfSync("sha256", userKey, Buffer.alloc(0), INFO, 32))
 
@@ -289,6 +290,7 @@ describe("observe", () => {
       confirmed: null,
       isNew: false,
       lookalike: false,
+      renamedFrom: null,
     })
     expect(result.organizations.get(OTHER)?.trust).toEqual({ status: "unverified", reason: "no-data" })
     expect(result.book.orgs[ORG]).toMatchObject({ pin: `pin-${ORG}`, confirmed: null, seen: "known" })
@@ -342,6 +344,80 @@ describe("observe", () => {
     const back = observe(left, names, [org(ORG, "PoliNetwork"), org(OTHER, "Board", "another key")])
     expect(back.organizations.get(OTHER)).toMatchObject({ trust: { status: "changed" }, isNew: false })
     expect(back.book.orgs[OTHER]?.seen).toBe("known")
+  })
+
+  // Records as `observeOrganizations` leaves them: each with its name, encrypted.
+  const named = (book: TrustBook): TrustBook => {
+    for (const record of Object.values(book.orgs)) record.name = "2.aXY=|bmFtZQ==|bWFj"
+    return book
+  }
+
+  it("flags a known organization renamed to another's name, whether or not the other one is still shown (A-06)", () => {
+    const first = named(observe(null, new Map(), [org(ORG, "PoliNetwork"), org(OTHER, "Board")]).book)
+    const names = new Map([
+      [ORG, "PoliNetwork"],
+      [OTHER, "Board"],
+    ])
+    for (const current of [[org(ORG, "PoliNetwork"), org(OTHER, " POLINETWORK ")], [org(OTHER, "PoliNetwork")]]) {
+      const result = observe(first, names, current)
+      expect(result.organizations.get(OTHER)).toMatchObject({ lookalike: true, renamedFrom: "Board", isNew: false })
+      expect(result.book.orgs[OTHER]?.lookalike).toBe(true)
+      if (result.organizations.has(ORG)) expect(result.organizations.get(ORG)?.lookalike).toBe(false)
+    }
+    // A rename to a name nobody has is only announced.
+    const renamed = observe(first, names, [org(ORG, "PoliNetwork"), org(OTHER, "Council")])
+    expect(renamed.organizations.get(OTHER)).toMatchObject({ lookalike: false, renamedFrom: "Board" })
+  })
+
+  it("keeps a look-alike flagged until reviewed, and doesn't flag it again for a name it already had", () => {
+    const first = named(observe(null, new Map(), [org(ORG, "PoliNetwork"), org(OTHER, "Board")]).book)
+    const before = new Map([
+      [ORG, "PoliNetwork"],
+      [OTHER, "Board"],
+    ])
+    const current = [org(ORG, "PoliNetwork"), org(OTHER, "PoliNetwork")]
+    const flagged = observe(first, before, current)
+    // The next sync, with the new name stored: still flagged, since only the review clears it.
+    const after = new Map([
+      [ORG, "PoliNetwork"],
+      [OTHER, "PoliNetwork"],
+    ])
+    const again = observe(flagged.book, after, current)
+    expect(again.organizations.get(OTHER)?.lookalike).toBe(true)
+    const reviewed = { orgs: { ...again.book.orgs, [OTHER]: { ...again.book.orgs[OTHER]!, lookalike: false } } }
+    expect(observe(reviewed, after, current).organizations.get(OTHER)?.lookalike).toBe(false)
+    expect(observe(reviewed, after, current).organizations.get(ORG)?.lookalike).toBe(false)
+  })
+
+  it("flags two organizations first seen together with one name, both of them (A-06)", () => {
+    const result = observe(null, new Map(), [org(ORG, "PoliNetwork"), org(OTHER, "polinetwork"), org(THIRD, "Board")])
+    expect(result.organizations.get(ORG)?.lookalike).toBe(true)
+    expect(result.organizations.get(OTHER)?.lookalike).toBe(true)
+    expect(result.organizations.get(THIRD)?.lookalike).toBe(false)
+    // On a device that knew others, both newcomers are flagged too.
+    const known = observe(null, new Map(), [org(THIRD, "Board")])
+    const later = observe(known.book, new Map([[THIRD, "Board"]]), [
+      org(THIRD, "Board"),
+      org(ORG, "Finance"),
+      org(OTHER, "finance"),
+    ])
+    expect(later.organizations.get(ORG)).toMatchObject({ lookalike: true, isNew: true })
+    expect(later.organizations.get(OTHER)).toMatchObject({ lookalike: true, isNew: true })
+  })
+
+  it("announces a rename from its first name until acknowledged, and forgets one undone", () => {
+    const first = observe(null, new Map(), [org(ORG, "PoliNetwork")])
+    first.book.orgs[ORG]!.name = "2.b2xk|bmFtZQ==|bWFj"
+    const renamed = observe(first.book, new Map([[ORG, "PoliNetwork"]]), [org(ORG, "PoliNetwork APS")])
+    expect(renamed.organizations.get(ORG)?.renamedFrom).toBe("PoliNetwork")
+    // The previous name is kept as it was stored: encrypted, never in the clear.
+    expect(renamed.book.orgs[ORG]?.renamedFrom).toBe("2.b2xk|bmFtZQ==|bWFj")
+    const previous = new Map([[ORG, "PoliNetwork"]])
+    const twice = observe(renamed.book, new Map([[ORG, "PoliNetwork APS"]]), [org(ORG, "PN")], previous)
+    expect(twice.organizations.get(ORG)?.renamedFrom).toBe("PoliNetwork")
+    const back = observe(twice.book, new Map([[ORG, "PN"]]), [org(ORG, "PoliNetwork")], previous)
+    expect(back.organizations.get(ORG)?.renamedFrom).toBeNull()
+    expect(back.book.orgs[ORG]?.renamedFrom).toBeUndefined()
   })
 
   it("reports a confirmation only for the key it was given for", () => {
@@ -652,6 +728,25 @@ describe("observeOrganizations", () => {
     const theirs = await observeOrganizations(store, other, "user", current)
     expect(theirs.organizations.get(ORG)?.isNew).toBe(false)
     expect(storage.data.size).toBe(2)
+  })
+
+  it("announces a rename across syncs until the user acknowledges it", async () => {
+    const account = await keys()
+    const storage = mapStorage()
+    const store = createTrustStore(() => storage)
+    const evidence = { verified: 1, failed: 0 }
+    await observeOrganizations(store, account, "user", [{ id: ORG, name: "PoliNetwork", pin: "p", evidence }])
+    const current = [{ id: ORG, name: "PoliNetwork APS", pin: "p", evidence }]
+    for (let sync = 0; sync < 2; sync++) {
+      const result = await observeOrganizations(store, account, "user", current)
+      expect(result.organizations.get(ORG)).toMatchObject({ renamedFrom: "PoliNetwork", lookalike: false })
+    }
+    const stored = storage.data.get(`org-trust:${nodeNamespace(account.raw)}`)!
+    expect(stored).not.toContain("PoliNetwork")
+    expect(JSON.parse(stored).orgs[ORG].renamedFrom).toMatch(/^2\./)
+    await acknowledgeOrganizations([ORG], { pinKey: account.pinKey, unwrap: async () => bytes(account.raw), store })
+    const acknowledged = await observeOrganizations(store, account, "user", current)
+    expect(acknowledged.organizations.get(ORG)?.renamedFrom).toBeNull()
   })
 
   it("names a departed organization from its stored name", async () => {

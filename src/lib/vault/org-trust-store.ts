@@ -18,8 +18,9 @@ import { bytesToBase64, utf8ToBytes } from "@/lib/crypto/encoding"
  *   say which organization disappeared, or which one a newcomer imitates, without keeping names in the clear;
  * - `seen`: "known", "new" (appeared on a device that already knew others, not yet acknowledged), "gone" (missing
  *   from the latest sync, not yet acknowledged) or "left" (missing, acknowledged);
- * - `lookalike`: it appeared with the same name as an organization this device already knew. Writes stay blocked
- *   until the user reviews it.
+ * - `lookalike`: it appeared with, or was renamed to, the name of another organization (one this device knew, or
+ *   another in the same sync). Writes stay blocked until the user reviews it;
+ * - `renamedFrom`: its name before a rename, encrypted like `name`, until the user acknowledges the rename.
  *
  * Beside the organizations, `account` pins the account's user id and `itemKeys` records that the server stores item
  * keys (`account-trust.ts`).
@@ -39,6 +40,8 @@ export interface OrgRecord {
   name: string | null
   seen: SeenState
   lookalike: boolean
+  /** Its previous name, encrypted under the user key, while a rename is unacknowledged (`org-trust.ts`). */
+  renamedFrom?: string
 }
 
 /** How the account's user id came to be pinned (`account-trust.ts`). */
@@ -84,13 +87,15 @@ function parseRecord(value: unknown): OrgRecord | null {
   const entry = value as Record<string, unknown>
   const pin = typeof entry.pin === "string" && entry.pin ? entry.pin : null
   const confirmed = entry.confirmed === "compared" || entry.confirmed === "not-compared" ? entry.confirmed : null
+  const isName = (name: unknown): name is string => typeof name === "string" && name.startsWith("2.")
   return {
     pin,
     // A confirmation belongs to a pin; without one it means nothing.
     confirmed: pin ? confirmed : null,
-    name: typeof entry.name === "string" && entry.name.startsWith("2.") ? entry.name : null,
+    name: isName(entry.name) ? entry.name : null,
     seen: SEEN.includes(entry.seen as SeenState) ? (entry.seen as SeenState) : "known",
     lookalike: entry.lookalike === true,
+    ...(isName(entry.renamedFrom) && { renamedFrom: entry.renamedFrom }),
   }
 }
 
@@ -136,6 +141,7 @@ export function serializeBook(book: TrustBook): string {
       name: record.name,
       seen: record.seen,
       ...(record.lookalike && { lookalike: true }),
+      ...(record.renamedFrom && { renamedFrom: record.renamedFrom }),
     }
   }
   return JSON.stringify({

@@ -36,6 +36,7 @@ const organization = (role: number | null, id = "org"): VaultOrganization => ({
   confirmed: null,
   isNew: false,
   lookalike: false,
+  renamedFrom: null,
 })
 
 function item(id: string, overrides: Partial<VaultItem> = {}): VaultItem {

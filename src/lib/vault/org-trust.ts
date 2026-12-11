@@ -38,10 +38,11 @@ import {
  *    collection change, restore, Undo) waits for the user: a confirmation that names the organization and shows its
  *    key's fingerprint phrase (`fingerprint.ts`), to compare with another member. "I've compared it" or "Save without
  *    comparing" both pin the key and record which one it was; nothing is pinned for writing without asking.
- * 4. **Organizations that come and go.** The device remembers which organizations it has seen. A new one on a device
- *    that knew others is announced; one with the same name as an organization the device already knew is suspect
- *    and blocked for writing until the user reviews it; one that disappears from the sync is announced. Reading is
- *    never blocked.
+ * 4. **Organizations that come and go.** The device remembers which organizations it has seen, and their names. A new
+ *    one on a device that knew others is announced, and so is a rename ("X is now called Y"). One that takes a name
+ *    already in use, by an organization this device knew or another one in the same sync, is suspect and blocked for
+ *    writing until the user reviews it: a new one, a renamed one, or both of two first seen together. One that
+ *    disappears from the sync is announced. Reading is never blocked.
  */
 
 const PIN_INFO = "PoliNetwork Vault organization key pin v1"
@@ -116,8 +117,13 @@ export interface OrgObservation {
   confirmed: WriteConfirmation | null
   /** It appeared on a device that already knew other organizations, and the user hasn't acknowledged it yet. */
   isNew: boolean
-  /** It appeared with the name of an organization this device already knew. Writes are blocked until reviewed. */
+  /**
+   * It appeared with, or was renamed to, the name of another organization: one this device knew, or another in the
+   * same sync. Writes are blocked until reviewed.
+   */
   lookalike: boolean
+  /** Its name before a rename the user hasn't acknowledged yet; null when there is none to announce. */
+  renamedFrom: string | null
 }
 
 /** An organization this device knew that the latest sync no longer has, until the user acknowledges it. */
@@ -136,14 +142,21 @@ export interface Observation {
 }
 
 /**
- * One sync's effect on the account's records, without storage or crypto: `names` are the stored names, decrypted.
- * An empty book is a first sighting of everything (a new device, or storage that was cleared): nothing is announced
- * then, and the first write to each organization still asks.
+ * One sync's effect on the account's records, without storage or crypto: `names` are the stored names, decrypted,
+ * and `previousNames` the stored names before an unacknowledged rename (`renamedFrom`), decrypted. An empty book is a
+ * first sighting of everything (a new device, or storage that was cleared): nothing is announced then, and the first
+ * write to each organization still asks.
+ *
+ * An organization is a look-alike when its name, normalized, is another organization's, present in the sync or
+ * remembered by the device, and it didn't already have that name on this device: it is new, it was renamed to it, or
+ * the device never learned its name. Of two organizations first seen together with one name, both are flagged: the
+ * device can't tell which one is real. The flag stays until the user reviews it.
  */
 export function observe(
   book: TrustBook | null,
   names: ReadonlyMap<string, string | null>,
-  current: readonly ObservedOrganization[]
+  current: readonly ObservedOrganization[],
+  previousNames: ReadonlyMap<string, string | null> = new Map()
 ): Observation {
   const before = book?.orgs ?? {}
   const firstSight = Object.keys(before).length === 0
@@ -153,19 +166,38 @@ export function observe(
   const organizations = new Map<string, OrgObservation>()
   const renamed: string[] = []
 
+  // Every name in use, normalized, with the organizations using it: in this sync, and as this device remembers them.
+  const holders = new Map<string, Set<string>>()
+  const hold = (name: string, id: string) => {
+    const normalized = normalizeName(name)
+    holders.set(normalized, (holders.get(normalized) ?? new Set()).add(id))
+  }
+  for (const organization of current) hold(organization.name, organization.id)
+  for (const [id, known] of names) if (typeof known === "string") hold(known, id)
+
   for (const organization of current) {
+    const stored = names.get(organization.id)
+    const normalized = normalizeName(organization.name)
+    const taken = [...(holders.get(normalized) ?? [])].some((id) => id !== organization.id)
+    const hadName = typeof stored === "string" && normalizeName(stored) === normalized
+    const lookalike = taken && !hadName
     let record = orgs[organization.id]
     if (!record) {
-      const normalized = normalizeName(organization.name)
-      const lookalike =
-        !firstSight &&
-        Object.keys(before).some((id) => {
-          const known = names.get(id)
-          return id !== organization.id && typeof known === "string" && normalizeName(known) === normalized
-        })
       record = { ...emptyRecord(), seen: firstSight ? "known" : "new", lookalike }
-    } else if (record.seen === "gone" || record.seen === "left") {
-      record.seen = "known"
+    } else {
+      if (record.seen === "gone" || record.seen === "left") record.seen = "known"
+      if (lookalike) record.lookalike = true
+    }
+    // A rename is announced until acknowledged, from the first name of the run: renamed twice, "X is now called Z".
+    let renamedFrom = record.renamedFrom ? (previousNames.get(organization.id) ?? null) : null
+    if (typeof stored === "string" && stored !== organization.name && !record.renamedFrom && record.name) {
+      record.renamedFrom = record.name
+      renamedFrom = stored
+    }
+    if (record.renamedFrom && renamedFrom === organization.name) {
+      // Renamed back before the user saw it: nothing to announce.
+      delete record.renamedFrom
+      renamedFrom = null
     }
     const trust = assessOrgKey(organization.pin, record.pin, organization.evidence)
     // Pinned on reading so a later swap shows as a change; writing still asks first (`confirmed` stays null).
@@ -177,6 +209,7 @@ export function observe(
       confirmed: trust.status === "trusted" && record.pin === organization.pin ? record.confirmed : null,
       isNew: record.seen === "new",
       lookalike: record.lookalike,
+      renamedFrom,
     })
   }
 
@@ -205,17 +238,17 @@ export async function observeOrganizations(
   migrateLegacy(store, namespace, legacyUserId, new Set(current.map((organization) => organization.id)))
 
   const names = new Map<string, string | null>()
-  await Promise.all(
-    Object.entries(store.load(namespace)?.orgs ?? {}).map(async ([id, record]) => {
-      if (!record.name) return
-      names.set(
-        id,
-        await decryptString(record.name, keys.userKey).catch((error: unknown) => {
-          console.error(error)
-          return null
-        })
-      )
+  const previousNames = new Map<string, string | null>()
+  const open = (name: string) =>
+    decryptString(name, keys.userKey).catch((error: unknown) => {
+      console.error(error)
+      return null
     })
+  await Promise.all(
+    Object.entries(store.load(namespace)?.orgs ?? {}).flatMap(([id, record]) => [
+      ...(record.name ? [open(record.name).then((name) => names.set(id, name))] : []),
+      ...(record.renamedFrom ? [open(record.renamedFrom).then((name) => previousNames.set(id, name))] : []),
+    ])
   )
   const sealed = new Map<string, string>()
   await Promise.all(
@@ -224,7 +257,7 @@ export async function observeOrganizations(
       .map(async (organization) => sealed.set(organization.id, await encryptString(organization.name, keys.userKey)))
   )
 
-  const result = observe(store.load(namespace), names, current)
+  const result = observe(store.load(namespace), names, current, previousNames)
   for (const id of result.renamed) {
     const record = result.book.orgs[id]
     const name = sealed.get(id)
@@ -271,11 +304,11 @@ export class OrgKeyChangedError extends UserFacingError {
   }
 }
 
-/** The organization has the name of one this device already knew. Writes are refused until the user reviews it. */
+/** The organization took another one's name. Writes are refused until the user reviews it. */
 export class OrgLookalikeError extends UserFacingError {
   readonly organizationId: string
   constructor(organizationId: string, name: string) {
-    super(`${name} has the same name as an organization this device already knew. Review it before saving to it.`)
+    super(`${name} has the same name as another organization. Review it before saving to it.`)
     this.organizationId = organizationId
   }
 }
@@ -410,7 +443,7 @@ export async function clearLookalike(organizationId: string, context: GuardConte
   updateRecord(context, namespace, organizationId, (record) => ({ ...(record ?? emptyRecord()), lookalike: false }))
 }
 
-/** The user saw the notices: new organizations become known, departed ones are no longer announced. */
+/** The user saw the notices: new organizations become known, renames and departures are no longer announced. */
 export async function acknowledgeOrganizations(organizationIds: readonly string[], context: GuardContext) {
   const namespace = await trustNamespace(requirePinKey(context))
   const book = context.store.load(namespace)
@@ -419,6 +452,7 @@ export async function acknowledgeOrganizations(organizationIds: readonly string[
     const record = book.orgs[id]
     if (record?.seen === "new") record.seen = "known"
     if (record?.seen === "gone") record.seen = "left"
+    if (record) delete record.renamedFrom
   }
   context.store.save(namespace, book)
 }

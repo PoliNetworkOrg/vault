@@ -73,9 +73,11 @@ See [README.md](README.md) for what the client does, how to run it and the proje
     never trusted, always asked. Writes waiting at the same time share one question only when they met the same key
     (`confirmFirstWrite` dedupes by organization id and pin): an answer given for one key's phrase never covers another.
   - **Organizations are tracked by id.** An organization that disappears from the sync is reported (never silently
-    forgotten); a new id whose name matches (NFKC, case and spaces folded) one the book already knew is a look-alike
-    and every write to it is blocked until the user reviews it. A new organization on a device that already knew
-    others gets a notice. None of this blocks reading.
+    forgotten). An organization whose name (NFKC, case and spaces folded) is already another's, one the book knew or
+    another in the same sync, and that didn't have that name on this device (a new id, a rename, both of two first seen
+    together) is a look-alike: every write to it is blocked until the user reviews it, and the flag stays until then.
+    A rename is announced ("X is now called Y", the old name kept encrypted as `renamedFrom` until acknowledged), and
+    a new organization on a device that already knew others gets a notice. None of this blocks reading.
   - **Routing never guesses.** New items default to the organization or collection the user is viewing; elsewhere to
     the personal vault, or, under the personal-ownership policy, to an organization only when exactly one is confirmed
     on this device (`defaultOwner`); otherwise the form asks the user to choose. Never default to `targets[0]`, never

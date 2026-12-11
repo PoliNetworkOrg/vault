@@ -90,8 +90,10 @@ export interface VaultOrganization {
   confirmed: WriteConfirmation | null
   /** It appeared on a device that already knew other organizations, and the user hasn't acknowledged it yet. */
   isNew: boolean
-  /** It has the name of an organization this device already knew: writes are blocked until the user reviews it. */
+  /** It took another organization's name (`org-trust.ts`): writes are blocked until the user reviews it. */
   lookalike: boolean
+  /** Its name before a rename the user hasn't acknowledged yet, or null. */
+  renamedFrom: string | null
 }
 
 export interface VaultCollection {
@@ -359,6 +361,7 @@ export async function decryptVault(
       confirmed: null,
       isNew: false,
       lookalike: false,
+      renamedFrom: null,
     }
     return {
       id: organization.id,
@@ -370,6 +373,7 @@ export async function decryptVault(
       confirmed: observation.confirmed,
       isNew: observation.isNew,
       lookalike: observation.lookalike,
+      renamedFrom: observation.renamedFrom,
     }
   })
 

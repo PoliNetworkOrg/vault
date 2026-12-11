@@ -134,7 +134,7 @@ export function ShareDialog({
           {blocked && (
             <p role="alert" className="rounded-pn-4 bg-danger-bg px-3 py-2 text-[13px] text-danger">
               {organization.lookalike
-                ? `${organization.name} has the name of an organization this device already knew, so nothing can be saved there.`
+                ? `${organization.name} has the same name as another organization, so nothing can be saved there.`
                 : `${organization.name}'s key changed since this device last saw it, so nothing can be saved there.`}{" "}
               Review it from the warning above the list.
             </p>
