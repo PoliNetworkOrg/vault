@@ -1,11 +1,13 @@
 import { Link } from "@tanstack/react-router"
-import { ChevronLeft } from "lucide-react"
-import { type ReactNode, useRef } from "react"
+import { ChevronLeft, LogOut } from "lucide-react"
+import { type ReactNode, useRef, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/dialog"
 import { SegmentedControl } from "@/components/ui/segmented-control"
 import { SelectField } from "@/components/ui/select-field"
 import { Switch } from "@/components/ui/switch"
+import { TextField } from "@/components/ui/text-field"
 import { lastVaultLocation } from "@/features/vault/last-location"
 import {
   CLEAR_DELAYS,
@@ -16,9 +18,11 @@ import {
   setClearDelay,
 } from "@/lib/clipboard"
 import { useClearDelay } from "@/lib/clipboard-hooks"
+import { errorMessage } from "@/lib/errors"
+import { formText } from "@/lib/form"
 import { useIdleLock } from "@/lib/hooks/use-idle-lock"
 import { setSingleKeyShortcuts, useSingleKeyShortcuts } from "@/lib/preferences"
-import { getEmail, signOut } from "@/lib/session"
+import { WrongPasswordError, getEmail, signOut, signOutEverywhere } from "@/lib/session"
 import { THEME_PREFERENCES, setThemePreference, themeLabels, useThemePreference } from "@/lib/theme"
 import { toast } from "@/lib/toast"
 
@@ -135,9 +139,90 @@ export function SettingsPage() {
             <Button variant="danger" onClick={signOut} className="self-end">
               Sign out
             </Button>
+            <SignOutEverywhere />
           </SettingsSection>
         </div>
       </div>
     </main>
+  )
+}
+
+/**
+ * Ends every session of the account, on every device, then this one: for a lost device or a suspected compromise.
+ * Asks for the master password again, which the server checks.
+ */
+function SignOutEverywhere() {
+  const [open, setOpen] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [fieldError, setFieldError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const close = () => {
+    setOpen(false)
+    setFieldError(null)
+    setError(null)
+  }
+
+  async function confirm(form: HTMLFormElement) {
+    setPending(true)
+    setFieldError(null)
+    setError(null)
+    try {
+      // Signs out here too on success: the route guard then moves the page to the sign-in screen.
+      await signOutEverywhere(formText(form, "password"))
+    } catch (caught) {
+      if (caught instanceof WrongPasswordError) {
+        setFieldError(errorMessage(caught, "action"))
+        form.querySelector<HTMLInputElement>("input[name=password]")?.select()
+      } else {
+        console.error(caught)
+        setError(errorMessage(caught, "action"))
+      }
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <>
+      <div className="flex flex-col gap-4 border-t pt-4">
+        <p className="text-[13px] text-fg-muted">
+          Signing out everywhere ends every session of your account: other browsers, the Bitwarden apps and this one.
+          Use it if you lost a device or think someone else is signed in.
+        </p>
+        <Button variant="danger" onClick={() => setOpen(true)} className="self-end">
+          Sign out everywhere
+        </Button>
+      </div>
+      <ConfirmDialog
+        open={open}
+        onCancel={close}
+        onConfirm={(form) => void confirm(form)}
+        title="Sign out everywhere?"
+        description="Every device signed in to your account is signed out, this one included. Each needs your master password and two-step login to sign back in."
+        confirmLabel="Sign out everywhere"
+        icon={LogOut}
+        pending={pending}
+      >
+        <div className="flex flex-col gap-3">
+          <TextField
+            label="Master password"
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            autoFocus
+            revealable
+            capsLockHint
+            error={fieldError}
+          />
+          {error && (
+            <p role="alert" className="rounded-pn-4 bg-danger-bg px-3 py-2 text-[13px] text-danger">
+              {error}
+            </p>
+          )}
+        </div>
+      </ConfirmDialog>
+    </>
   )
 }

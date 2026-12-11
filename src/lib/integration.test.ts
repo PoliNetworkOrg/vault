@@ -6,7 +6,7 @@ import * as nodeCrypto from "node:crypto"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test"
 
 import { ApiError } from "@/lib/api/client"
-import { isSsoRequired, serverEnvironment, ssoAvailability } from "@/lib/api/identity"
+import { isSsoRequired, refreshGrant, serverEnvironment, ssoAvailability } from "@/lib/api/identity"
 import { type Cipher, CipherType, FieldType, type SyncResponse } from "@/lib/api/types"
 import { DEFAULT_KDF, generateAccountKeys } from "@/lib/crypto/account-keys"
 import { decryptBytes, decryptString, encryptBytes, encryptString } from "@/lib/crypto/enc-string"
@@ -38,7 +38,9 @@ import {
   getStatus,
   lock,
   setSsoMasterPassword,
+  WrongPasswordError,
   signOut,
+  signOutEverywhere,
   startSignIn,
   startSsoSignIn,
   unlock,
@@ -513,6 +515,32 @@ describe.skipIf(!server)("against a Vaultwarden server", () => {
       expect(await checkRevision(known)).toBe("signed-out")
       expect(getStatus()).toBe("signed-out")
       expect(sessionStorage.getItem("session")).toBeNull()
+    })
+
+    it("signs out everywhere with the session's own KDF settings, never asking the server again", async () => {
+      const address = await throwawayAccount()
+      await completeSignIn(await startSignIn(address, password))
+      const { refreshToken } = JSON.parse(sessionStorage.getItem("session") ?? "{}") as { refreshToken: string }
+
+      const paths: string[] = []
+      vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+        paths.push(input)
+        return serverFetch(input, init)
+      })
+      try {
+        // A mistyped password is caught here, before anything is sent.
+        await expect(signOutEverywhere(`${password}!`)).rejects.toBeInstanceOf(WrongPasswordError)
+        expect(paths).toEqual([])
+        expect(getStatus()).toBe("unlocked")
+
+        await signOutEverywhere(password)
+        expect(paths).toEqual(["/api/accounts/security-stamp"])
+        expect(getStatus()).toBe("signed-out")
+      } finally {
+        vi.stubGlobal("fetch", serverFetch)
+      }
+      // Every session of the account is over on the server: its refresh token is refused.
+      await expect(refreshGrant(refreshToken)).rejects.toBeInstanceOf(ApiError)
     })
   })
 })

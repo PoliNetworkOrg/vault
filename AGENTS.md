@@ -22,6 +22,10 @@ See [README.md](README.md) for what the client does, how to run it and the proje
   visible (`src/lib/vault/revision.ts`): a newer revision syncs, a session the server refuses signs out, and a sync
   drops the cached history of items it no longer has (`pruneDetachedQueries`). New per-item queries holding decrypted
   data use the `item-history` or `item-activity` key shape, or are added to the pruning.
+- **A master password hash for the server uses the session's KDF.** Signing out everywhere (`signOutEverywhere`,
+  `src/lib/session.ts`) sends `hashMasterKey(…, 1)` derived with the KDF settings the session unlocked with, after
+  checking the password locally; never after a fresh `prelogin`, whose settings the server could cheapen. Any future
+  call that sends the hash (password or KDF change) does the same.
 - **Route loaders return no decrypted data.** The router keeps loader data in its match cache after a page is left,
   out of reach of the query cache's clearing. Loaders only warm the query cache (`src/routes/vault.tsx`).
 - **Decrypted values never shape a request.** EncStrings are not bound to their field, so a malicious server can swap

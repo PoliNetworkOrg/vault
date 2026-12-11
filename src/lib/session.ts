@@ -167,6 +167,26 @@ export async function verifyPassword(password: string): Promise<boolean> {
   return (await hashMasterKey(masterKey, password, 2)) === keys.localPasswordHash
 }
 
+/**
+ * Ends every session of the account on the server ("Deauthorize sessions": a new security stamp, every device
+ * removed), then this one. The server checks the master password hash, derived with the KDF settings this session
+ * unlocked with, never with settings asked of the server again: those opened the account's keys, so they are the
+ * account's own, while a fresh `prelogin` could name cheaper ones (paper BW07). The password is checked locally first,
+ * so a mistyped one never reaches the server.
+ */
+export async function signOutEverywhere(password: string): Promise<void> {
+  const session = stored
+  if (!session || !keys) throw new Error("The vault is locked")
+  const masterKey = await deriveMasterKey(password, session.email, session.kdf)
+  if ((await hashMasterKey(masterKey, password, 2)) !== keys.localPasswordHash) throw new WrongPasswordError()
+  await authedFetch("/api/accounts/security-stamp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ masterPasswordHash: await hashMasterKey(masterKey, password, 1) }),
+  })
+  if (stored === session) signOut()
+}
+
 /** The password step of signing in, kept between the password and the second factor. */
 export interface SignInAttempt {
   email: string

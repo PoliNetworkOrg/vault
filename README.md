@@ -38,7 +38,8 @@ same model:
   items, filters and actions, and `?` for the list of shortcuts.
 - Copied values are cleared from the clipboard after a delay (1 minute by default, adjustable per browser in
   Settings) and when the vault locks.
-- A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts.
+- A Settings page (`/#/settings`) for the theme, the clipboard delay and single-key shortcuts, and "Sign out
+  everywhere", which ends every session of the account on every device after asking for the master password again.
 - Items from organizations, including items with their own cipher key.
 - Writes into organizations: create an item in an organization's collections, move a personal item into an
   organization (every value encrypted again under its key, attachments and version history included), and change an item's collections,
@@ -66,6 +67,21 @@ same model:
 Items are encrypted in the browser before they are sent. An edit re-encrypts only what changed and keeps everything the
 client doesn't show (passkeys, password history, URI match settings, attachments…), and a stale edit is refused rather
 than overwriting a newer change.
+
+### Account settings that need another Bitwarden client
+
+This client doesn't change account security settings yet. These need the stock web vault, or a Bitwarden desktop,
+browser or mobile app, signed in to the same server:
+
+- changing the master password;
+- the encryption key settings (KDF), including raising PBKDF2 to 600,000 iterations, below which this client refuses
+  to sign in;
+- two-step login (setting up or removing an authenticator app, email, YubiKey or recovery code);
+- the list of devices, and removing one;
+- migrating an account whose keys are in a pre-2019 format, which this client refuses.
+
+"Sign out everywhere" is here. So keep the stock web vault, or another client, reachable for your users: in
+particular, serving this client through `WEB_VAULT_FOLDER` replaces the stock web vault on that server.
 
 ## Recovery
 
