@@ -25,7 +25,7 @@ import { filterLabel } from "./nav"
 import { RepromptGate } from "./reprompt-gate"
 import { VaultShellContext } from "./shell-context"
 import { ShortcutsDialog } from "./shortcuts-dialog"
-import { Rail, Sidebar, TopBar, modKey } from "./sidebar"
+import { NavDrawer, Rail, Sidebar, TopBar, modKey } from "./sidebar"
 
 // The editor and the command palette load when first opened, so the vault opens on a smaller bundle.
 const ItemForm = lazy(() => import("./item-form/item-form").then((module) => ({ default: module.ItemForm })))
@@ -69,6 +69,7 @@ export function VaultPage() {
   const query = useDeferredValue(search)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [navOpen, setNavOpen] = useState(false)
   const [openedBy, setOpenedBy] = useState<OpenedBy | null>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const paneRef = useRef<HTMLElement>(null)
@@ -86,6 +87,11 @@ export function VaultPage() {
     folderFilter && folderFilter !== NO_FOLDER && vault.folders.some((folder) => folder.id === folderFilter)
       ? folderFilter
       : null
+
+  // The drawer belongs to the phone layout: widening the window past it closes the drawer.
+  useEffect(() => {
+    if (sideBySide) setNavOpen(false)
+  }, [sideBySide])
 
   useEffect(
     () => rememberVaultLocation({ item: selectedId, filter: filter === "all" ? undefined : filter }),
@@ -199,6 +205,7 @@ export function VaultPage() {
   const shell = useMemo(
     () => ({
       openPalette: () => setPaletteOpen(true),
+      openNav: () => setNavOpen(true),
       openShortcuts: () => setShortcutsOpen(true),
       sync,
       syncing: isFetching,
@@ -297,14 +304,17 @@ export function VaultPage() {
               syncAlert={syncAlert}
               listRef={listRef}
               className={cn(
-                "w-full shell:w-80 shell:shrink-0 shell:border-r wide:w-[360px] desk:w-[400px]",
+                "w-full shell:w-72 shell:shrink-0 shell:border-r lg:w-80 wide:w-[360px] desk:w-[400px]",
                 paneOpen && "max-shell:hidden"
               )}
             />
             <section
               ref={paneRef}
               aria-label="Item"
-              className={cn("min-w-0 flex-1 flex-col overflow-y-auto bg-bg", paneOpen ? "flex" : "hidden shell:flex")}
+              className={cn(
+                "@container min-w-0 flex-1 flex-col overflow-y-auto bg-bg",
+                paneOpen ? "flex" : "hidden shell:flex"
+              )}
             >
               {pane}
             </section>
@@ -323,6 +333,7 @@ export function VaultPage() {
           />
         </Suspense>
       )}
+      <NavDrawer vault={vault} filter={filter} open={navOpen} onClose={() => setNavOpen(false)} />
       <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
     </VaultShellContext.Provider>
   )

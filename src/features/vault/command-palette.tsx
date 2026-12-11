@@ -261,16 +261,16 @@ export function CommandPalette({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
-      className="pn-dialog m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-surface-raised p-0 text-fg backdrop:bg-scrim shell:mx-auto shell:mt-[15vh] shell:h-auto shell:max-h-[min(70vh,560px)] shell:w-[calc(100%-2rem)] shell:max-w-[560px] shell:rounded-pn-6 shell:border shell:shadow-modal"
+      className="pn-dialog m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-surface-raised p-0 text-fg backdrop:bg-scrim shell:mx-auto shell:mt-[15dvh] shell:h-auto shell:max-h-[min(70dvh,560px)] shell:w-[calc(100%-2rem)] shell:max-w-[560px] shell:rounded-pn-6 shell:border shell:shadow-modal"
     >
       <div className="flex h-full max-h-[inherit] flex-col pt-[env(safe-area-inset-top)] shell:pt-0">
-        <div className="flex h-[52px] shrink-0 items-center gap-2 border-b px-4">
+        <div className="flex h-[52px] shrink-0 items-center gap-2 border-b px-4 pointer-coarse:h-14">
           {focusItem ? (
             <button
               type="button"
               aria-label="Back to the results"
               onClick={() => setFocusItem(null)}
-              className="-ml-1 grid size-8 place-items-center rounded-pn-2 text-fg-muted hover:bg-hover hover:text-fg"
+              className="-ml-1 grid size-8 shrink-0 place-items-center rounded-pn-2 text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:-ml-2.5 pointer-coarse:size-11"
             >
               <ArrowLeft aria-hidden className="size-4" />
             </button>
@@ -312,7 +312,7 @@ export function CommandPalette({
           <button
             type="button"
             onClick={onClose}
-            className="shrink-0 rounded-pn-2 px-2 py-1 text-[13px] font-medium text-fg-muted hover:bg-hover hover:text-fg pointer-fine:hidden"
+            className="-mr-2 h-11 shrink-0 rounded-pn-2 px-3 text-sm font-medium text-accent hover:bg-hover pointer-fine:hidden"
           >
             Cancel
           </button>
@@ -359,7 +359,7 @@ export function CommandPalette({
                         enterItem(entry.item!)
                         inputRef.current?.focus()
                       }}
-                      className="-mr-1 grid size-8 place-items-center rounded-pn-2 hover:bg-surface"
+                      className="-mr-1 grid size-8 place-items-center rounded-pn-2 hover:bg-surface pointer-coarse:-mr-3 pointer-coarse:size-11"
                     >
                       <ChevronRight aria-hidden />
                     </button>

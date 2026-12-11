@@ -1,5 +1,7 @@
 import { Link } from "@tanstack/react-router"
-import { Command, Lock, Search } from "lucide-react"
+import { Command, Lock, Menu, Search, X } from "lucide-react"
+import { useEffect, useId, useRef } from "react"
+import { createPortal } from "react-dom"
 
 import { IconButton } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
@@ -32,10 +34,80 @@ function ActiveBar() {
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
 export const modKey = isMac ? "⌘" : "Ctrl"
 
+/**
+ * Every place to look, grouped as in `filterGroups`, with counts: the desktop sidebar and the phone's drawer. Trash sits
+ * at the bottom. `onNavigate` runs after a link is followed (the drawer closes).
+ */
+function NavGroups({
+  vault,
+  filter,
+  onNavigate,
+  className,
+}: {
+  vault: Vault
+  filter: VaultFilter
+  onNavigate?: () => void
+  className?: string
+}) {
+  const groups = filterGroups(vault, filter)
+  const idPrefix = useId()
+  return (
+    <nav aria-label="Vault" className={cn("flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto", className)}>
+      {groups.map((group, index) => {
+        const isTrash = group.options.length === 1 && group.options[0]?.value === "trash"
+        const titleId = `${idPrefix}-group-${index}`
+        return (
+          <div
+            key={group.title ?? index}
+            role="group"
+            aria-labelledby={group.title ? titleId : undefined}
+            className={cn("flex flex-col", isTrash && "mt-auto border-t pt-3")}
+          >
+            {group.title && (
+              <h2
+                id={titleId}
+                className="truncate px-3 pt-1 pb-1.5 text-[11px] font-medium tracking-[0.04em] text-fg-muted uppercase"
+              >
+                {group.title}
+              </h2>
+            )}
+            {group.options.map((option) => {
+              const active = option.value === filter
+              return (
+                <Link
+                  key={option.value}
+                  to="/vault"
+                  search={filterSearch(option.value)}
+                  aria-current={active ? "page" : undefined}
+                  onClick={onNavigate}
+                  className={cn(
+                    "relative flex h-9 shrink-0 items-center gap-2.5 rounded-pn-3 px-3 text-[13px] font-medium transition-colors duration-[120ms] pointer-coarse:h-11 pointer-coarse:text-sm",
+                    active ? "bg-nav-active text-fg" : "text-fg-muted hover:bg-hover hover:text-fg"
+                  )}
+                >
+                  {active && <ActiveBar />}
+                  <option.icon aria-hidden className={cn("size-4 shrink-0", active && "text-accent")} />
+                  <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                  {option.count > 0 && (
+                    <span className="font-mono text-[12px] font-normal text-fg-muted tabular-nums">
+                      <span className="sr-only">, </span>
+                      {option.count}
+                      <span className="sr-only"> {option.count === 1 ? "item" : "items"}</span>
+                    </span>
+                  )}
+                </Link>
+              )
+            })}
+          </div>
+        )
+      })}
+    </nav>
+  )
+}
+
 /** Desktop (from 1100px): places with counts, then the account and Lock. */
 export function Sidebar({ vault, filter, className }: { vault: Vault; filter: VaultFilter; className?: string }) {
   const shell = useVaultShell()
-  const groups = filterGroups(vault, filter)
   return (
     <aside className={cn("w-60 shrink-0 flex-col border-r bg-panel", className)}>
       <div className="flex h-16 shrink-0 items-center justify-between pr-3 pl-5">
@@ -53,54 +125,7 @@ export function Sidebar({ vault, filter, className }: { vault: Vault; filter: Va
           <Kbd className="h-[18px] border-line">K</Kbd>
         </button>
       </div>
-      <nav aria-label="Vault" className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 pb-4">
-        {groups.map((group, index) => {
-          const isTrash = group.options.length === 1 && group.options[0]?.value === "trash"
-          return (
-            <div
-              key={group.title ?? index}
-              role="group"
-              aria-labelledby={group.title ? `nav-group-${index}` : undefined}
-              className={cn("flex flex-col", isTrash && "mt-auto border-t pt-3")}
-            >
-              {group.title && (
-                <h2
-                  id={`nav-group-${index}`}
-                  className="truncate px-3 pt-1 pb-1.5 text-[11px] font-medium tracking-[0.04em] text-fg-muted uppercase"
-                >
-                  {group.title}
-                </h2>
-              )}
-              {group.options.map((option) => {
-                const active = option.value === filter
-                return (
-                  <Link
-                    key={option.value}
-                    to="/vault"
-                    search={filterSearch(option.value)}
-                    aria-current={active ? "page" : undefined}
-                    className={cn(
-                      "relative flex h-9 shrink-0 items-center gap-2.5 rounded-pn-3 px-3 text-[13px] font-medium transition-colors duration-[120ms]",
-                      active ? "bg-nav-active text-fg" : "text-fg-muted hover:bg-hover hover:text-fg"
-                    )}
-                  >
-                    {active && <ActiveBar />}
-                    <option.icon aria-hidden className={cn("size-4 shrink-0", active && "text-accent")} />
-                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                    {option.count > 0 && (
-                      <span className="font-mono text-[12px] font-normal text-fg-muted tabular-nums">
-                        <span className="sr-only">, </span>
-                        {option.count}
-                        <span className="sr-only"> {option.count === 1 ? "item" : "items"}</span>
-                      </span>
-                    )}
-                  </Link>
-                )
-              })}
-            </div>
-          )
-        })}
-      </nav>
+      <NavGroups vault={vault} filter={filter} className="px-3 pb-4" />
       <div className="flex shrink-0 items-center gap-1 border-t p-2">
         <AccountMenu variant="sidebar" />
         <IconButton label="Lock" onClick={lock}>
@@ -168,16 +193,19 @@ export function Rail({ vault, filter, className }: { vault: Vault; filter: Vault
   )
 }
 
-/** Phone (below 760px): logo, then search, Lock and the account. */
+/** Phone (below 760px): the drawer's button and the logo, then search, Lock and the account. */
 export function TopBar({ className }: { className?: string }) {
   const shell = useVaultShell()
   return (
     <header
       className={cn(
-        "flex h-14 shrink-0 items-center gap-1 border-b bg-nav pr-2 pl-4 pt-[env(safe-area-inset-top)] box-content",
+        "box-content flex h-14 shrink-0 items-center gap-1 border-b bg-nav px-2 pt-[env(safe-area-inset-top)]",
         className
       )}
     >
+      <IconButton label="Open navigation" aria-haspopup="dialog" onClick={shell.openNav} className="[&_svg]:size-5">
+        <Menu />
+      </IconButton>
       <Brand />
       <div className="ml-auto flex items-center gap-0.5">
         <IconButton label="Search everything" onClick={shell.openPalette} className="[&_svg]:size-5">
@@ -189,5 +217,66 @@ export function TopBar({ className }: { className?: string }) {
         <AccountMenu variant="avatar" />
       </div>
     </header>
+  )
+}
+
+/**
+ * Phone: the sidebar as a drawer from the left, opened from the top bar's menu button or the More pill. A native
+ * modal `<dialog>`, so focus is trapped, the page behind is inert, Esc closes it and focus returns to the button that
+ * opened it. Following a link closes it; so does a click on the scrim.
+ */
+export function NavDrawer({
+  vault,
+  filter,
+  open,
+  onClose,
+}: {
+  vault: Vault
+  filter: VaultFilter
+  open: boolean
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+
+  useEffect(() => {
+    const dialog = ref.current
+    if (!dialog) return
+    if (open && !dialog.open) {
+      dialog.showModal()
+      // Start where the user is: on the current place, not on the close button.
+      dialog.querySelector<HTMLElement>('[aria-current="page"]')?.focus()
+    } else if (!open && dialog.open) dialog.close()
+  }, [open])
+
+  return createPortal(
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+      onKeyDown={(event) => event.stopPropagation()}
+      className="pn-drawer m-0 h-dvh max-h-none w-[min(20rem,calc(100vw-3rem))] max-w-none border-r bg-panel p-0 text-fg shadow-modal backdrop:bg-scrim"
+    >
+      {open && (
+        <div className="flex h-full flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
+          <div className="flex h-14 shrink-0 items-center justify-between pr-2 pl-5">
+            <h2 id={titleId}>
+              <Brand />
+            </h2>
+            <IconButton label="Close navigation" onClick={onClose} className="[&_svg]:size-5">
+              <X />
+            </IconButton>
+          </div>
+          <NavGroups vault={vault} filter={filter} onNavigate={onClose} className="px-3 pb-4" />
+        </div>
+      )}
+    </dialog>,
+    document.body
   )
 }
