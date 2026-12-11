@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vite-plus/test"
 
 import { type Cipher, CipherType, FieldType } from "@/lib/api/types"
-import { NotTextError } from "@/lib/crypto/enc-string"
+import { NotTextError, decryptString } from "@/lib/crypto/enc-string"
 import { importSymmetricKey } from "@/lib/crypto/symmetric-key"
 
 // The item view, with its rows drawing every value they are given in the clear (the real rows mask secrets until
@@ -38,7 +38,8 @@ const { migrateToItemKey } = await import("./mutations")
 const { decryptPasswordHistory } = await import("./password-history")
 const { responseOnly } = await import("./payload")
 const { buildShareRequest } = await import("./share")
-const { ITEM_FIELDS, inspectMove, movePolicy, shareObstacle, unrecognisedPlaces } = await import("./share-guard")
+const { ENTRY, ITEM_FIELDS, inspectMove, mayReencryptAt, movePolicy, shareObstacle, unrecognisedPlaces } =
+  await import("./share-guard")
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64")
 
@@ -735,5 +736,152 @@ describe("the item view of a personal item", () => {
     const view = await rendered(cipher, user)
     expect(view).toContain("guest-pass")
     expect(view).toContain("4321")
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review 3: places below or beside the modelled ones, items of unknown types, and the second line on its own
+
+/** Every EncString in `value` that opens under `key`, as text. */
+async function openedUnder(value: unknown, key: Awaited<ReturnType<typeof keys>>["user"]): Promise<string[]> {
+  const found: string[] = []
+  const walk = (entry: unknown) => {
+    if (typeof entry === "string" && entry.startsWith("2.")) found.push(entry)
+    else if (entry !== null && typeof entry === "object") Object.values(entry).forEach(walk)
+  }
+  walk(value)
+  const opened = await Promise.all(found.map((entry) => decryptString(entry, key).catch(() => null)))
+  return opened.filter((text): text is string => text !== null)
+}
+
+describe("values nested where the policy expects a value or a list (F-5: M29, M30)", () => {
+  /** The item with `change` applied to a copy of it, as the server could send it. */
+  const variants: [string, (cipher: Record<string, unknown>, secret: string) => void][] = [
+    [
+      "login.password as an object",
+      (cipher, secret) => void ((cipher.login as Record<string, unknown>).password = { x: secret }),
+    ],
+    [
+      "login.password as a list",
+      (cipher, secret) => void ((cipher.login as Record<string, unknown>).password = [secret]),
+    ],
+    [
+      "login.username as an object",
+      (cipher, secret) => void ((cipher.login as Record<string, unknown>).username = { toString: secret }),
+    ],
+    ["fields as an object of one field", (cipher, secret) => void (cipher.fields = { value: secret })],
+    [
+      "fields as an object of entries",
+      (cipher, secret) => void (cipher.fields = { 0: { type: 0, name: null, value: secret } }),
+    ],
+    [
+      "fields as a list of lists",
+      (cipher, secret) => void (cipher.fields = [[{ type: 0, name: null, value: secret }]]),
+    ],
+    ["a field as a bare value", (cipher, secret) => void (cipher.fields = [secret])],
+    [
+      "a field's value as an object",
+      (cipher, secret) => void (cipher.fields = [{ type: 0, name: null, value: { v: secret } }]),
+    ],
+    [
+      "login.uris as an object",
+      (cipher, secret) => void ((cipher.login as Record<string, unknown>).uris = { uri: secret }),
+    ],
+    ["a website as a bare value", (cipher, secret) => void ((cipher.login as Record<string, unknown>).uris = [secret])],
+    [
+      "login.uris as a list of lists",
+      (cipher, secret) => void ((cipher.login as Record<string, unknown>).uris = [[{ uri: secret }]]),
+    ],
+    [
+      "a website's uri as an object",
+      (cipher, secret) => void ((cipher.login as Record<string, unknown>).uris = [{ uri: { u: secret } }]),
+    ],
+    ["passwordHistory as an object", (cipher, secret) => void (cipher.passwordHistory = { password: secret })],
+    [
+      "passwordHistory as a list of lists",
+      (cipher, secret) => void (cipher.passwordHistory = [[{ password: secret }]]),
+    ],
+    ["a password history entry as a bare value", (cipher, secret) => void (cipher.passwordHistory = [secret])],
+    ["notes as a list", (cipher, secret) => void (cipher.notes = [secret])],
+    ["notes as an object", (cipher, secret) => void (cipher.notes = { x: secret })],
+    ["login as a list", (cipher, secret) => void (cipher.login = [{ password: secret }])],
+    ["login as a bare value", (cipher, secret) => void (cipher.login = secret)],
+  ]
+
+  it.each(variants)("refuses %s, for the move, the migrating edit and rekeyItem past the guard", async (_, plant) => {
+    const { userKey, user, org } = await keys()
+    const cipher = harmless(userKey) as unknown as Record<string, unknown>
+    cipher.login = { ...(cipher.login as object) }
+    plant(cipher, encrypt("keyless item B's real password", userKey))
+    const planted = cipher as unknown as Cipher
+    expect(unrecognisedPlaces(planted)).not.toEqual([])
+    expect(await shareObstacle(planted, user, noDownloads)).toMatch(/doesn't recognise/)
+    await expect(
+      buildShareRequest({ cipher: planted, userKey: user, orgKey: org, ...options, itemKey: null })
+    ).rejects.toThrow(/doesn't recognise/)
+    expect(await migrates(planted, user)).toBe(false)
+    // The second line on its own: a place below or beside a modelled one inherits nothing from it. It refuses, or
+    // (a list of websites that isn't one) drops the value: nothing under the new key opens to it.
+    const to = await newItemKey(user)
+    const rekeyed = await rekeyItem({ body: editBody(planted), attachments: [], from: user, to }).catch(
+      (error: unknown) => {
+        expect(error).toBeInstanceOf(ShareRefusedError)
+        return null
+      }
+    )
+    if (rekeyed) expect(await openedUnder(rekeyed, to.key)).not.toContain("keyless item B's real password")
+  })
+})
+
+describe("the second line behind the guard (F-4, F-5: M4b)", () => {
+  it("never re-encrypts a passkey, even past the guard", async () => {
+    const { userKey, user } = await keys()
+    for (const field of ["keyValue", "rpId", "userName", "credentialId"]) {
+      expect(mayReencryptAt(["login", "fido2Credentials", ENTRY, field], CipherType.Login)).toBe(false)
+    }
+    const cipher = harmless(userKey, {
+      login: { ...harmless(userKey).login, fido2Credentials: [{ keyValue: foreign(userKey), counter: "0" }] },
+    })
+    await expect(
+      rekeyItem({ body: editBody(cipher), attachments: [], from: user, to: await newItemKey(user) })
+    ).rejects.toBeInstanceOf(ShareRefusedError)
+  })
+
+  it.each([
+    ["card", "number", CipherType.Card],
+    ["identity", "ssn", CipherType.Identity],
+    ["sshKey", "privateKey", CipherType.SshKey],
+    ["login", "password", CipherType.Login],
+  ] as const)("re-encrypts %s only on its own type, even past the guard", async (section, field, own) => {
+    const { userKey, user } = await keys()
+    expect(mayReencryptAt([section, field], own)).toBe(true)
+    for (const type of Object.values(CipherType).filter((other) => other !== own)) {
+      expect(mayReencryptAt([section, field], type)).toBe(false)
+      const cipher = harmless(userKey, { type, login: null, [section]: { [field]: foreign(userKey) } })
+      await expect(
+        rekeyItem({ body: editBody(cipher), attachments: [], from: user, to: await newItemKey(user) })
+      ).rejects.toBeInstanceOf(ShareRefusedError)
+    }
+  })
+})
+
+describe("items of a type this app doesn't show (F-2)", () => {
+  // A newer server's bank account, driver's license or passport, and anything else that isn't a type this app shows.
+  const types: unknown[] = [0, 6, 7, 8, 9, -1, 1.5, null, true, "1", [1]]
+
+  it.each(types)("refuses to move or re-key an item of type %j", async (type) => {
+    const { userKey, user, org } = await keys()
+    const cipher = harmless(userKey, { type, login: null, notes: encrypt("notes", userKey) })
+    expect(await shareObstacle(cipher, user, noDownloads)).toMatch(/type this app can't show/)
+    for (const itemKey of [null, await newItemKey(org)]) {
+      await expect(buildShareRequest({ cipher, userKey: user, orgKey: org, ...options, itemKey })).rejects.toThrow(
+        /type this app can't show/
+      )
+    }
+    expect(await migrates(cipher, user)).toBe(false)
+    expect(mayReencryptAt(["name"], type)).toBe(false)
+    await expect(
+      rekeyItem({ body: editBody(cipher), attachments: [], from: user, to: await newItemKey(user) })
+    ).rejects.toBeInstanceOf(ShareRefusedError)
   })
 })
