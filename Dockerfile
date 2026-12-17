@@ -1,7 +1,7 @@
 # Builds the client and serves it with nginx, which also proxies the Vaultwarden API so the client stays same-origin.
 # The static build alone is in /usr/share/nginx/html, for serving it from Vaultwarden itself (WEB_VAULT_FOLDER).
 # Base images are pinned by digest (Dependabot keeps them current): a tag can be moved to other contents.
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS builder
+FROM node:25-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS builder
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
@@ -17,7 +17,7 @@ RUN VITE_SSO_ONLY=${VITE_SSO_ONLY} VITE_REQUIRE_ITEM_KEYS=${VITE_REQUIRE_ITEM_KE
 # What the runner's entrypoint needs to know about the build: single sign-on only requires VAULT_SSO_ORIGIN.
 RUN mkdir -p /build-info && printf '%s\n' "${VITE_SSO_ONLY}" > /build-info/sso-only
 
-FROM nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6 AS runner
+FROM nginxinc/nginx-unprivileged:1.31-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS runner
 # Where the Vaultwarden server answers, without a trailing slash.
 ENV VAULTWARDEN_UPSTREAM=http://vaultwarden:80
 # The proxies whose X-Forwarded-For is believed (the ingress), so Vaultwarden sees each client's own address. Empty
